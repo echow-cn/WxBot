@@ -1,0 +1,31 @@
+# WxBot 一体化部署：微信客户端 + 机器人（同一容器）
+# 适用：全新部署。若已有微信容器且不想掉登录态，改用 deploy/install.sh 注入。
+services:
+  wxbot:
+    image: ${WXBOT_IMAGE:-ghcr.nju.edu.cn/gloridust/wechat-on-cloud:1.7.1}
+    container_name: ${WXBOT_CONTAINER:-wxbot}
+    hostname: wxbot
+    restart: unless-stopped
+    shm_size: "1gb"
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: Asia/Shanghai
+      CUSTOM_USER: we
+      PASSWORD: ${WXBOT_VNC_PASSWORD:-wxbot123}
+      WX_MODE: local
+    ports:
+      - "${WXBOT_VNC_PORT:-3000}:3000"
+      - "${WXBOT_VNC_HTTPS_PORT:-3001}:3001"
+    volumes:
+      - wx-config:/config
+      - ./src:/config/wxbot/src:ro
+      - ./config:/config/wxbot/config:ro
+      - ./vendor:/config/wxbot/vendor:ro
+      - ./var:/config/wxbot/var
+      - ./deploy/wxbot-init.sh:/custom-cont-init.d/07-wxbot:ro
+
+volumes:
+  wx-config:

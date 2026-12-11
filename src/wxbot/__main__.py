@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""WxBot 命令行入口。
+
+  python -m wxbot send-api            启动发送 API（默认 127.0.0.1:8910）
+  python -m wxbot fast-send 群名 文本 单次发送
+  python -m wxbot auto-reply          启动 @ 自动回复守护
+  python -m wxbot notify start|stop   手动广播上下线
+  python -m wxbot keeper              守护检查（cron 每分钟调用）
+  python -m wxbot status              查看运行状态
+"""
+import json
+import os
+import sys
+
+
+def _usage():
+    print(__doc__)
+    return 2
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        return _usage()
+    cmd = argv[0]
+
+    if cmd == "send-api":
+        from . import wx_send_api
+        wx_send_api.main()
+        return 0
+
+    if cmd == "fast-send":
+        from . import fast_send
+        room = argv[1]
+        text = argv[2] if len(argv) > 2 else "测试 %s" % os.getpid()
+        print(json.dumps(fast_send.fast_send(room, text), ensure_ascii=False))
+        return 0
+
+    if cmd == "auto-reply":
+        from . import wx_auto_reply
+        wx_auto_reply.main()
+        return 0
+
+    if cmd == "notify":
+        from . import notify
+        return notify.main(["notify"] + argv[1:])
+
+    if cmd == "keeper":
+        from . import keeper
+        return keeper.main()
+
+    if cmd == "supervisor":
+        from . import keeper
+        return keeper.supervise()
+
+    if cmd in ("start", "stop"):
+        from . import ops
+        return ops.main(["ops", cmd])
+
+    if cmd == "running":
+        from . import ops
+        return ops.main(["ops", "status"])
+
+    if cmd == "status":
+        from . import status
+        print(json.dumps(status.collect(), ensure_ascii=False, indent=2))
+        return 0
+
+    return _usage()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

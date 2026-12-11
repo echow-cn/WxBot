@@ -1,0 +1,15 @@
+# 真实配置与密钥不进 Git
+config/config.json
+config/answer_config.json
+
+# 运行数据
+var/
+*.log
+*.pid
+__pycache__/
+*.pyc
+vendor/
+
+# 二维码/截图等临时产物
+*.png
+!docs/**/*.png

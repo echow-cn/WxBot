@@ -1,0 +1,33 @@
+{
+  "mode": "docker",
+  "container": "woc-wx-a2dc896f02",
+  "display": ":1",
+  "data_dir": "/config/xwechat_files/sn-forever_2549/db_storage",
+  "db_key": "微信数据库密钥（64 位 hex，从客户端内存中提取，请勿外传）",
+  "self_wxid": "sn-forever",
+  "bot_name": "[發]",
+  "send_port": 8910,
+  "send_url": "http://127.0.0.1:8910/send",
+  "reply_rooms": {
+    "杠精俱乐部": "34495510426@chatroom",
+    "研发的[發]": "56855718708@chatroom"
+  },
+  "notify_rooms": ["杠精俱乐部", "研发的[發]"],
+  "deny_rooms": [],
+  "poll_seconds": 2,
+  "ai_timeout": 15,
+  "notify_on_start": true,
+  "notify_on_stop": true,
+  "start_text": "【{bot}】已上线。群里 @我 即可收到自动回复。",
+  "stop_text": "【{bot}】已下线，暂时不会自动回复。",
+  "ai": {
+    "provider": "deepseek",
+    "fallback": "deepseek",
+    "deepseek_key": "",
+    "deepseek_base": "https://api.deepseek.com",
+    "deepseek_model": "deepseek-chat",
+    "ark_key": "",
+    "ark_base": "https://ark.cn-beijing.volces.com/api/v3",
+    "ark_model": "ark_deepseek-v3-2-251201"
+  }
+}

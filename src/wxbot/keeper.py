@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""自愈守护：检查发送 API 与自动回复进程，缺哪个拉起哪个。
+
+用法：python -m wxbot keeper（建议 cron 每分钟执行一次）
+开关：var/DAEMON_OFF 存在时不再拉起自动回复（临时停用）。
+"""
+import os
+import socket
+import subprocess
+import sys
+
+from . import settings
+
+ROOT = settings.ROOT
+VAR = settings.ensure_var_dir()
+LOG_DIR = VAR
+
+
+def port_open(port):
+    s = socket.socket()
+    s.settimeout(1.5)
+    try:
+        s.connect(("127.0.0.1", int(port)))
+        return True
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def running(pattern):
+    r = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
+    me = str(os.getpid())
+    return any(p.strip() != me for p in r.stdout.split())
+
+
+def start(module_cmd, log_name):
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env["PYTHONPATH"] = os.path.join(ROOT, "src") + ((":" + env["PYTHONPATH"]) if env.get("PYTHONPATH") else "")
+    f = open(os.path.join(LOG_DIR, log_name), "a")
+    p = subprocess.Popen([sys.executable, "-m", "wxbot"] + module_cmd, cwd=ROOT,
+                         stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                         start_new_session=True, env=env)
+    print("start %s pid=%d" % (" ".join(module_cmd), p.pid))
+    return p
+
+
+def main():
+    cfg = settings.load()
+    acts = []
+    if not port_open(cfg["send_port"]):
+        start(["send-api"], "send_api.log")
+        acts.append("send-api")
+    if os.path.exists(os.path.join(VAR, "DAEMON_OFF")):
+        pass
+    elif not running("wxbot auto-reply"):
+        start(["auto-reply"], "auto_reply_stdout.log")
+        acts.append("auto-reply")
+    if acts:
+        print("kept alive:", ",".join(acts))
+    return 0
+
+
+def supervise(interval=60):
+    """常驻守护：每 interval 秒做一次自愈检查（容器内由 init 脚本拉起）。"""
+    import time
+    print("wxbot supervisor start", flush=True)
+    while True:
+        try:
+            main()
+        except Exception as e:
+            print("keeper err", repr(e), flush=True)
+        time.sleep(interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
