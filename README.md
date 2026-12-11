@@ -131,3 +131,4 @@ docker compose up -d
 - 每次修正后用中文写提交说明，格式：`模块: 具体改动`，例如 `发送: 修复 xclip 阻塞导致的 40 秒延迟`。
 - 只提交源码、配置模板、文档、部署脚本；`config/config.json`、`var/`、日志、`vendor/` 不入库。
 - 远程仓库：`git@github.com:echow-cn/WxBot.git`。
+- 严禁把任何密钥材料写进仓库或文档：私钥、公钥、密钥路径、Token、数据库密钥一律不入库。推送所用 SSH 密钥由运维侧统一管理，代码与文档中不出现。
