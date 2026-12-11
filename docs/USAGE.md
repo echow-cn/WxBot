@@ -122,3 +122,40 @@ git push origin main
 ```
 
 提交说明统一用中文，格式 `模块: 改动`。`config/config.json`、`var/`、日志、`vendor/` 已在 `.gitignore` 中排除，不会把密钥推上去。
+
+## 八、定时任务
+
+任务存放在容器内 `/config/wxbot/var/schedules.json`，由 `auto-reply` 每轮轮询触发（默认 2 秒一次），不依赖 cron。
+支持四种类型：`daily`（每天）、`once`（一次性）、`interval`（每隔 N 分钟）、`cron`（cron 表达式）。
+
+命令行增删改查（在容器内或经 `deploy/ctl.sh` 执行）：
+
+```bash
+python3 -m wxbot task list                                  # 查看
+python3 -m wxbot task add --room 杠精俱乐部 --daily 12:00 --text "吃饭了"
+python3 -m wxbot task add --room 杠精俱乐部 --daily 12:00 --at-all --prompt "推荐一道午饭"
+python3 -m wxbot task add --room 杠精俱乐部 --once "2026-12-12 15:00" --text "开会"
+python3 -m wxbot task add --room 杠精俱乐部 --every 30 --text "起来活动一下"
+python3 -m wxbot task edit t1 --daily 13:00                 # 改时间
+python3 -m wxbot task edit t1 --text "新的文案"              # 改文案
+python3 -m wxbot task off t1 / on t1                        # 停用/启用
+python3 -m wxbot task del t1                                # 删除
+python3 -m wxbot task run t1                                # 立即执行一次
+```
+
+群内自然语言指令（在监听群里 @机器人）：
+
+| 说法 | 效果 |
+| --- | --- |
+| `@[發] 查看定时任务` | 列出全部任务 |
+| `@[發] 每天中午12点提醒大家吃饭，并@所有` | 新建每天 12:00 的任务 |
+| `@[發] 每隔30分钟提醒我起来活动` | 新建间隔任务 |
+| `@[發] 明天下午3点提醒我开会` | 新建一次性任务 |
+| `@[發] 把 t1 改成每天13点` | 修改时间 |
+| `@[發] 删除定时任务 t1` | 删除 |
+
+说明：
+
+- `--text` 是固定文案；`--prompt` 让 AI 每次生成不同文案（例如每天推荐不同的午饭）。两者都有时优先 `text`。
+- `--at-all` 会在正文前 `@所有人`。若机器人是群主/管理员，微信 `@` 面板里能选到「所有人」，程序会真选中；否则退化为纯文本 `@所有人`（不会触发微信强提醒）。
+- 错过超过 15 分钟的任务不补发，只顺延，避免停机后连续刷屏；发送失败退避 5 分钟再试。

@@ -199,17 +199,20 @@ def prewarm(room):
         log("prewarm err", repr(e))
 
 
-def send(room, text):
+def send(room, text, at_all=False):
     try:
         from . import fast_send as FS
         pre = _warm.get("ok") and _warm.get("room") == room and (time.time() - _warm.get("t", 0)) < 8
-        r = FS.fast_send(room, text, confirm=True, preopened=pre)
+        r = FS.fast_send(room, text, confirm=True, preopened=pre, at_all=at_all)
         if r.get("ok"):
             return json.dumps({"ok": True, "fast": 1, "verify": r.get("verify"),
+                               "dedup": r.get("dedup"), "by": r.get("verified_by"),
                                "total_s": r.get("total_s"), "pre": bool(pre)}, ensure_ascii=False)
         if r.get("err") == "sent_but_unconfirmed":
             log("SEND-UNCONFIRMED", room, json.dumps(r, ensure_ascii=False)[:180])
-            return json.dumps({"ok": True, "fast": 1, "unconfirmed": 1}, ensure_ascii=False)
+            # 输入框已清空说明回车生效，只是消息库没回查到，绝不能重发
+            if not r.get("input_still_has_text"):
+                return json.dumps({"ok": True, "fast": 1, "unconfirmed": 1}, ensure_ascii=False)
         log("fast fail, fallback gui", json.dumps(r, ensure_ascii=False)[:180])
     except Exception as e:
         log("fast err", repr(e))
@@ -267,22 +270,41 @@ def main():
                     if ("@" + BOT) not in txt and ("@%s " % BOT) not in txt and ("@%s\u2005" % BOT) not in txt:
                         continue
                     rid = "%s:%s" % (room, lid)
-                    if rid in st.get("replied", []):
+                    replied = st.setdefault("replied", [])
+                    if rid in replied:
                         continue
+                    # 先登记再发送：进程中途被杀也不会对同一条消息重复回复
+                    replied.append(rid)
+                    save_state(st)
                     th = threading.Thread(target=prewarm, args=(room,), daemon=True)
                     th.start()
-                    reply = gen_reply(txt)
+                    reply = None
+                    try:
+                        from . import scheduler
+                        reply = scheduler.handle_message(txt, room, send=send, log=log)
+                    except Exception as e:
+                        log("SCHED-CMD-ERR", repr(e))
+                    if not reply:
+                        reply = gen_reply(txt)
                     th.join(timeout=6)
                     log("HIT", room, lid, who, repr(txt[:60]))
                     res = send(room, reply)
                     log("SEND", room, res[:200])
-                    if '"ok": true' in res or '"ok":true' in res:
-                        st.setdefault("replied", []).append(rid)
-                    else:
+                    if '"ok": true' not in res and '"ok":true' not in res:
+                        try:
+                            replied.remove(rid)
+                        except ValueError:
+                            pass
+                        save_state(st)
                         log("RETRY-LATER", room, lid)
                 save_state(st)
         except Exception as e:
             log("ERR", repr(e))
+        try:
+            from . import scheduler
+            scheduler.tick(log=log, send=send)
+        except Exception as e:
+            log("SCHED-ERR", repr(e))
         _stop.wait(POLL)
     save_state(st)
     announce("stop")

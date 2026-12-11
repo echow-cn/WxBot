@@ -8,6 +8,8 @@
   python -m wxbot notify start|stop   手动广播上下线
   python -m wxbot keeper              守护检查（cron 每分钟调用）
   python -m wxbot status              查看运行状态
+  python -m wxbot task list|add|edit|del|on|off|show|tick
+                                      定时任务增删改查/启停/手动触发
 """
 import json
 import os
@@ -61,6 +63,10 @@ def main(argv=None):
     if cmd == "running":
         from . import ops
         return ops.main(["ops", "status"])
+
+    if cmd == "task":
+        from . import scheduler
+        return scheduler.main(argv[1:])
 
     if cmd == "status":
         from . import status

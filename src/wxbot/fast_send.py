@@ -64,8 +64,32 @@ def _last_ids(room_ids_map):
     return out
 
 
+def norm_text(s):
+    """归一化：去空白、去 @ 与零宽字符，用于宽松比对入库消息。"""
+    s = s or ""
+    s = s.replace("\u2005", "").replace("\u200b", "").replace("\ufeff", "")
+    s = s.replace("＠", "@")
+    s = re.sub(r"\s+", "", s)
+    return s
+
+
+def _text_match(inbox, text):
+    """入库文本与待发文本是否指同一条消息。
+
+    微信入库时可能改写首部（@提及、群昵称前缀、换行），故双向包含比对，
+    取 24 字指纹，避免只比开头造成误判。
+    """
+    a = norm_text(inbox).replace("@", "")
+    b = norm_text(text).replace("@", "")
+    if not a or not b:
+        return False
+    if b in a or a in b:
+        return True
+    k = b[:24]
+    return bool(k) and k in a
+
+
 def _check_new(room, rid, since_id, text, tries=6, delay=0.5):
-    key = re.sub(r"\s+", "", text)[:16]
     for _ in range(tries):
         snap = _msg_snapshot()
         if snap:
@@ -80,12 +104,96 @@ def _check_new(room, rid, since_id, text, tries=6, delay=0.5):
                     if lt != 1:
                         continue
                     t = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
-                    if re.sub(r"\s+", "", t).startswith(key):
+                    if _text_match(t, text):
                         return True, lid
             except Exception:
                 pass
         time.sleep(delay)
     return False, None
+
+
+INPUT_POS = (0.654, 0.903)
+
+FP_PATH = os.path.join(settings.ensure_var_dir(), "send_fp.json")
+FP_WINDOW = 60
+
+
+def _fp_key(room, text):
+    return hashlib.md5((room + "|" + norm_text(text)).encode()).hexdigest()
+
+
+def _fp_load():
+    try:
+        with open(FP_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _fp_check(room, text):
+    """同群同内容短窗口内是否已发过，用于拦截重试/多实例造成的重复。"""
+    hit = _fp_load().get(_fp_key(room, text))
+    if hit and time.time() - hit < FP_WINDOW:
+        # 注意不能返回 0.0：调用方按真假判断，刚发过的 0.0 会被当成"没发过"
+        return max(round(time.time() - hit, 1), 0.1)
+    return 0
+
+
+def _fp_remember(room, text):
+    now = time.time()
+    d = {k: v for k, v in _fp_load().items() if now - v < 600}
+    d[_fp_key(room, text)] = now
+    tmp = FP_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.replace(tmp, FP_PATH)
+    except Exception:
+        pass
+
+
+def input_text(w, h):
+    """读取输入框当前内容（点击→全选→复制→读剪贴板）。
+
+    xclip 读取会 fork 常驻等待新的 selection owner，必须加 timeout，
+    否则单次调用会一路卡到 sh 的默认 45 秒超时。
+    """
+    ix, iy = int(w * INPUT_POS[0]), int(h * INPUT_POS[1])
+    try:
+        W.sh("xdotool mousemove %d %d click 1; sleep 0.2" % (ix, iy), timeout=8)
+        W.sh("printf '' | timeout 2 xclip -selection clipboard -i >/dev/null 2>&1 || true; sleep 0.05",
+             timeout=8)
+        W.sh("xdotool key ctrl+a; sleep 0.1; xdotool key ctrl+c; sleep 0.25", timeout=8)
+        out = _txt(W.sh("timeout 2 xclip -selection clipboard -o 2>/dev/null || true", timeout=8))
+        # 恢复输入框焦点并取消选择，避免残留全选状态
+        W.sh("xdotool key Right; sleep 0.05", timeout=8)
+        return out.strip()
+    except Exception:
+        return ""
+
+
+def input_empty(w, h):
+    """发送后输入框为空，是"回车已生效"最可靠的本地证据。"""
+    return input_text(w, h) == ""
+
+
+def select_all(w, h):
+    """在群输入框里选中"所有人"。
+
+    键盘敲 @ 会弹出成员面板，回车选首项；选中后输入框里应出现"所有人"。
+    校验不通过就清空重来，退回纯文本，避免 @ 错人。
+    """
+    try:
+        W.clear_input(w, h)
+        W.sh("xdotool key at; sleep 1.2")
+        W.sh("xdotool key Return; sleep 0.6")
+        cur = input_text(w, h)
+        if "所有人" in cur:
+            return True
+        W.clear_input(w, h)
+    except Exception:
+        pass
+    return False
 
 
 def open_only(room, wid=None, geo=None):
@@ -165,12 +273,17 @@ def focus_and_search(room, w, h, key=None):
          % (int(w * FIRST_RESULT[0]), int(h * FIRST_RESULT[1])))
 
 
-def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1):
+def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at_all=False):
     """retry: 发送后消息库未确认时，重发次数（0 表示不重发）。"""
     t0 = time.time()
     mark = {}
+    raw = text  # 去重指纹始终按调用方原始文本计算，不受 @所有人 前缀改写影响
     if W.room_denied(room):
         return {"ok": False, "err": "room_in_deny_list", "room": room}
+    if confirm:
+        age = _fp_check(room, raw)
+        if age:
+            return {"ok": True, "room": room, "dedup": 1, "fp_age": age}
     rids = W.room_ids()
     rid = rids.get(room)
     if not rid:
@@ -188,6 +301,8 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1):
             return {"ok": False, "err": str(e), "room": room}
     t_open = time.time()
     W.clear_input(w, h)
+    if at_all and not select_all(w, h):
+        text = "@所有人\n" + text
     W.type_multiline(text, delay=30)
     t_type = time.time()
     time.sleep(0.25)
@@ -199,28 +314,32 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1):
            "stage": {"focus": round(t_win - t0, 2), "open": round(t_open - t_win, 2),
                      "type": round(t_type - t_open, 2), "send": round(t_send - t_type, 2)}}
     if confirm:
-        ok, lid = _check_new(room, rid, before, text)
+        ok, lid = _check_new(room, rid, before, text, tries=4, delay=0.5)
         res["verify"] = lid if ok else None
+        if not ok:
+            # 消息库快照可能滞后：以输入框为准判断回车是否生效
+            if input_empty(w, h):
+                ok = True
+                res["verified_by"] = "input_empty"
+            elif retry > 0:
+                # 文本仍在输入框：只补一次回车，绝不重打，避免重复发送
+                W.sh("xdotool key Return; sleep 0.6")
+                res["retried_enter"] = 1
+                ok, lid = _check_new(room, rid, before, text, tries=6, delay=0.6)
+                if not ok and input_empty(w, h):
+                    ok = True
+                    res["verified_by"] = "input_empty_after_enter"
+                res["verify"] = lid if ok else None
         res["confirm_s"] = round(time.time() - t_send, 2)
         res["total_s"] = round(time.time() - t0, 2)
-        if not ok and retry > 0:
-            # 复核一次：快照可能滞后
-            ok, lid = _check_new(room, rid, before, text, tries=3, delay=0.7)
-        if not ok and retry > 0:
-            # 窗口被遮挡等偶发情况：重新定位会话后重发一次（此前已复核约 5s 未见入库）
-            wid, w, h = W.focus_main()
-            focus_and_search(room, w, h)
-            W.clear_input(w, h)
-            W.type_multiline(text, delay=30)
-            time.sleep(0.3)
-            W.sh("xdotool key Return; sleep 0.5")
-            ok, lid = _check_new(room, rid, before, text, tries=8, delay=0.6)
-            res["retried"] = True
-            res["verify"] = lid if ok else None
-            res["total_s"] = round(time.time() - t0, 2)
         if not ok:
             res["ok"] = False
             res["err"] = "sent_but_unconfirmed"
+            res["input_still_has_text"] = bool(input_text(w, h))
+        else:
+            _fp_remember(room, raw)
+    else:
+        _fp_remember(room, raw)
     return res
 
 
