@@ -106,6 +106,9 @@ def _digits(s):
     return total
 
 
+ENABLE_PAT = re.compile(r"(启用|开启|打开|上线)")
+DISABLE_PAT = re.compile(r"(停用|关闭|暂停|禁用|下线)")
+
 TIME_RE = re.compile(r"(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|夜间)?\s*"
                      r"([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})\s*[点:：时]\s*"
                      r"([0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})?\s*(半|分)?")
@@ -316,8 +319,25 @@ def describe(t):
 
 # ---------------- 执行 ----------------
 
+def _room_members(room, limit=12):
+    """从记忆库里取该群最近发言的成员昵称，供任务 prompt 使用真实人名。"""
+    try:
+        from . import memory
+        c = memory._conn()
+        rows = c.execute("select name, count(*) n from msg where room=? and is_bot=0 "
+                         "and name!='' group by name order by n desc limit ?",
+                         (room, limit)).fetchall()
+        return [r[0] for r in rows if r[0]]
+    except Exception:
+        return []
+
+
 def render(task, log=None):
     prompt = (task.get("prompt") or "").strip()
+    if prompt and task.get("room"):
+        people = _room_members(task["room"])
+        if people:
+            prompt += "\n群成员名单（给成员分配菜单时只能使用这些名字）：" + "、".join(people)
     if prompt:
         try:
             from . import ai_reply
@@ -436,6 +456,11 @@ def parse_intent(text):
     if LIST_PAT.search(body) and QUERY_PAT.search(body):
         return {"action": "list"}
 
+    if tid and ENABLE_PAT.search(body):
+        return {"action": "enable", "id": tid}
+    if tid and DISABLE_PAT.search(body):
+        return {"action": "disable", "id": tid}
+
     # 创建：必须有明确时间，且带祈使动词，避免把"每天中午吃啥"这类提问误建成任务
     periodic = any(k in body for k in ("每天", "每日", "每隔", "每周", "工作日", "每月"))
     h, mi, _ = parse_clock(body)
@@ -549,12 +574,20 @@ def handle_message(text, room, send=None, log=None, who=None):
             fields["text"] = new_text
         update(tid, **fields)
         return "已更新定时任务：%s" % describe(get(tid))
+    if act in ("enable", "disable"):
+        t = get(intent.get("id"))
+        if not t:
+            return "没找到任务 %s，可以先发「查看定时任务」。" % intent.get("id")
+        update(t["id"], enabled=(act == "enable"))
+        return "已%s定时任务：%s" % ("启用" if act == "enable" else "停用", describe(get(t["id"])))
     if act == "create":
         room = intent.get("room") or room
         t = add(room=room, text=intent.get("text") or "到点啦，别忘啦", kind=intent.get("kind", "daily"),
                 at=intent.get("at"), every=intent.get("every"), cron=intent.get("cron"),
                 date=intent.get("date"), at_all=intent.get("at_all", False))
-        return "已创建定时任务：%s" % describe(t)
+        # 群里自然语言建的任务先落成草稿，必须显式「启用 tX」才会上线，避免误 @所有人
+        update(t["id"], enabled=False)
+        return "已生成定时任务草稿（未启用）：%s\n确认无误后回复「启用 %s」。" % (describe(get(t["id"])), t["id"])
     return None
 
 

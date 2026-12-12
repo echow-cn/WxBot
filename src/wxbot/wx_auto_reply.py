@@ -106,7 +106,7 @@ def new_msgs(st):
                 if lt != 1:
                     continue
                 try:
-                    t0 = content.decode(mc)
+                    t0 = content.strip_prefix(content.decode(mc))
                 except Exception:
                     continue
                 nm = sender_name(rs)
@@ -119,7 +119,7 @@ def new_msgs(st):
             if lt != 1:
                 continue
             try:
-                txt = content.decode(mc)
+                txt = content.strip_prefix(content.decode(mc))
             except Exception:
                 continue
             out.append((room, lid, txt, rs, ct))
@@ -254,7 +254,7 @@ def backfill(limit=200):
                 if lt != 1:
                     continue
                 try:
-                    txt = content.decode(mc)
+                    txt = content.strip_prefix(content.decode(mc))
                 except Exception:
                     continue
                 nm = nmap.get(rs, "")

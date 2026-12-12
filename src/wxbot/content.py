@@ -8,6 +8,7 @@
 """
 import ctypes
 import ctypes.util
+import re
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 _UNKNOWN = 0xFFFFFFFFFFFFFFFF
@@ -64,3 +65,13 @@ def decode(mc):
         if out is not None:
             return out.decode("utf-8", "replace")
     return raw.decode("utf-8", "replace")
+
+
+_PREFIX_RE = re.compile(r"^wxid_[0-9A-Za-z_\-]+:\s*\n?")
+
+
+def strip_prefix(text):
+    """去掉消息里带的“wxid_xxx:”发送者前缀，避免污染指令解析与正文。"""
+    if not text:
+        return text
+    return _PREFIX_RE.sub("", text, count=1)
