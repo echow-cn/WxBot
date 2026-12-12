@@ -8,6 +8,7 @@
 | --- | --- |
 | 上下线通知 | 启动时向所有监听群广播上线通知，停止时广播下线通知，让群里的人知道机器人是否在线 |
 | 群内 @ 自动回复 | 轮询微信消息库，命中 `@机器人名` 后调用 AI 生成回复，超时降级为规则回复 |
+| 群记忆上下文 | 群消息全部入库并按需召回：长期摘要 + 相关历史片段 + 最近群聊，按预算拼装，不再把整段聊天记录塞给模型 |
 | 定向发送 | `fast-send` 通过搜索定位会话 → 粘贴 → 回车，发送后回读消息库确认入库 |
 | HTTP 发送接口 | `127.0.0.1:8910` 提供 `/send`、`/probe`、`/health`，供外部脚本调用 |
 | 自愈守护 | supervisor 每 60 秒检查发送接口与自动回复进程，挂了自动拉起 |
@@ -26,6 +27,8 @@ WxBot/
 │   ├── notify.py         # 上线 / 下线 / 自定义群通知
 │   ├── wx_auto_reply.py  # 自动回复主循环（含上下线通知接入）
 │   ├── ai_reply.py       # AI 回复生成（多通道，失败降级规则回复）
+│   ├── memory.py         # 群记忆：落库、关键词召回、滚动摘要、上下文预算裁剪
+│   ├── names.py          # 昵称解析：wxid → 备注/昵称（内存缓存，不落盘）
 │   ├── answer_providers.py # AI 通道实现（DeepSeek / Ark / Marvis）
 │   ├── web_tools.py      # 联网工具：搜索、天气、行情
 │   ├── keeper.py         # supervisor：定时自愈
@@ -90,6 +93,8 @@ docker compose up -d
 | `fast-send "群名" "文本"` | 向指定群 / 人发送一条消息 |
 | `send-api` | 前台启动 HTTP 发送服务 |
 | `auto-reply` | 前台启动自动回复 |
+| `memory stats` | 查看群记忆库各群消息数 |
+| `memory backfill 200` | 把快照里最近的 200 条历史补进记忆库 |
 | `supervisor` | 前台启动自愈守护 |
 
 ## 5. 配置
@@ -111,6 +116,8 @@ docker compose up -d
 | `notify_on_start` / `notify_on_stop` | 是否启用上下线通知 |
 | `start_text` / `stop_text` | 上下线通知文案，支持 `{time}` 占位 |
 | `ai` | AI 通道配置（provider、key、model、base_url） |
+| `memory_db` | 群记忆库路径，默认 `var/memory.db`，可用 `WXBOT_MEMORY_DB` 覆盖 |
+| `memory_budget` | 单次回复注入的上下文字符预算，默认 1500 |
 
 真实密钥只写在 `config/config.json`，该文件已被 `.gitignore` 排除。
 

@@ -5,6 +5,8 @@
   python -m wxbot send-api            启动发送 API（默认 127.0.0.1:8910）
   python -m wxbot fast-send 群名 文本 单次发送
   python -m wxbot auto-reply          启动 @ 自动回复守护
+  python -m wxbot memory [stats|backfill N]
+                                      群记忆库统计 / 回填最近 N 条历史
   python -m wxbot notify start|stop   手动广播上下线
   python -m wxbot keeper              守护检查（cron 每分钟调用）
   python -m wxbot status              查看运行状态
@@ -67,6 +69,17 @@ def main(argv=None):
     if cmd == "task":
         from . import scheduler
         return scheduler.main(argv[1:])
+
+    if cmd == "memory":
+        from . import memory
+        sub = argv[1] if len(argv) > 1 else "stats"
+        if sub == "backfill":
+            from . import wx_auto_reply
+            n = int(argv[2]) if len(argv) > 2 else 200
+            print(json.dumps(wx_auto_reply.backfill(n), ensure_ascii=False))
+        else:
+            print(json.dumps(memory.stats(argv[2] if len(argv) > 2 else None), ensure_ascii=False))
+        return 0
 
     if cmd == "status":
         from . import status

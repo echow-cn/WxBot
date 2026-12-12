@@ -19,7 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "wxbot"
 
-from . import notify, runtime, settings
+from . import memory, names, notify, runtime, settings
 from .wal_apply import build_snapshot
 
 CFG = settings.load()
@@ -82,7 +82,7 @@ def save_state(st):
 
 
 def new_msgs(st):
-    """返回 [(room, local_id, text, sender)]"""
+    """返回 [(room, local_id, text, sender, create_time)]"""
     c = sqlite3.connect("file:%s?mode=ro" % SNAP, uri=True)
     c.text_factory = bytes
     out = []
@@ -101,6 +101,16 @@ def new_msgs(st):
         if last is None:
             st["seen"][room] = maxid
             log("init", room, "last_local_id=", maxid)
+            # 冷启动：把最近 20 条当作记忆底料入库，不触发回复
+            for lid, lt, rs, mc, ct in sorted(rows, key=lambda r: r[0]):
+                if lt != 1:
+                    continue
+                try:
+                    t0 = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                except Exception:
+                    continue
+                nm = sender_name(rs)
+                memory.record(room, lid, nm, names.display(nm, SELF, BOT), t0, ct)
             continue
         cand = [r for r in rows if r[0] > last]
         st["seen"][room] = maxid
@@ -112,7 +122,7 @@ def new_msgs(st):
                 txt = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
             except Exception:
                 continue
-            out.append((room, lid, txt, rs))
+            out.append((room, lid, txt, rs, ct))
     c.close()
     return out
 
@@ -131,12 +141,18 @@ def sender_name(rid):
 _ai = None
 
 
-def gen_reply(text):
-    """优先生成 AI 回复（带联网工具），失败退回规则应答。"""
+def gen_reply(text, room=""):
+    """优先生成 AI 回复（带联网工具 + 群记忆上下文），失败退回规则应答。"""
     body = text.split("\n", 1)[1] if "\n" in text else text
     body = body.replace("@" + BOT, "").strip()
     if not body:
         return "在，请说"
+    ctx = ""
+    if room:
+        try:
+            ctx = memory.build_context(room, body)
+        except Exception as e:
+            log("mem-ctx fail", repr(e))
     global _ai
     if _ai is None:
         try:
@@ -151,7 +167,7 @@ def gen_reply(text):
 
         def _run():
             try:
-                box["r"] = _ai.make_reply(body)
+                box["r"] = _ai.make_reply(body, chat_log=ctx)
             except Exception as e:
                 box["e"] = e
 
@@ -199,12 +215,60 @@ def prewarm(room):
         log("prewarm err", repr(e))
 
 
+def _mem_bot(room, text):
+    """把机器人自己的发言也写进记忆，便于后续追问时衔接。"""
+    try:
+        memory.record(room, -(int(time.time() * 1000) % 1000000000), SELF, BOT, text, is_bot=True)
+    except Exception:
+        pass
+
+
+def backfill(limit=200):
+    """把快照里最近的消息补进记忆库（只新增，不改动已有记录），返回各群新增条数。"""
+    out = {}
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % SNAP, uri=True)
+        c.text_factory = bytes
+        nmap = {}
+        try:
+            for rid, un in c.execute("select rowid,user_name from Name2Id"):
+                nmap[rid] = un.decode("utf-8", "replace") if isinstance(un, bytes) else str(un)
+        except Exception:
+            pass
+        for room, uname in ROOMS.items():
+            tbl = "Msg_" + hashlib.md5(uname.encode()).hexdigest()
+            try:
+                rows = list(c.execute(
+                    "select local_id,local_type,real_sender_id,message_content,create_time "
+                    "from %s order by sort_seq desc limit ?" % tbl, (int(limit),)))
+            except Exception as e:
+                log("backfill skip", room, e)
+                continue
+            n = 0
+            for lid, lt, rs, mc, ct in sorted(rows, key=lambda r: r[0]):
+                if lt != 1:
+                    continue
+                try:
+                    txt = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                except Exception:
+                    continue
+                nm = nmap.get(rs, "")
+                if memory.record(room, lid, nm, names.display(nm, SELF, BOT), txt, ct):
+                    n += 1
+            out[room] = n
+        c.close()
+    except Exception as e:
+        log("backfill err", repr(e))
+    return out
+
+
 def send(room, text, at_all=False):
     try:
         from . import fast_send as FS
         pre = _warm.get("ok") and _warm.get("room") == room and (time.time() - _warm.get("t", 0)) < 8
         r = FS.fast_send(room, text, confirm=True, preopened=pre, at_all=at_all)
         if r.get("ok"):
+            _mem_bot(room, text)
             return json.dumps({"ok": True, "fast": 1, "verify": r.get("verify"),
                                "dedup": r.get("dedup"), "by": r.get("verified_by"),
                                "total_s": r.get("total_s"), "pre": bool(pre)}, ensure_ascii=False)
@@ -212,6 +276,7 @@ def send(room, text, at_all=False):
             log("SEND-UNCONFIRMED", room, json.dumps(r, ensure_ascii=False)[:180])
             # 输入框已清空说明回车生效，只是消息库没回查到，绝不能重发
             if not r.get("input_still_has_text"):
+                _mem_bot(room, text)
                 return json.dumps({"ok": True, "fast": 1, "unconfirmed": 1}, ensure_ascii=False)
         log("fast fail, fallback gui", json.dumps(r, ensure_ascii=False)[:180])
     except Exception as e:
@@ -221,9 +286,36 @@ def send(room, text, at_all=False):
     req = urllib.request.Request(CFG["send_url"], data=data, headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
-            return r.read().decode()
+            out = r.read().decode()
+        if '"ok"' in out:
+            _mem_bot(room, text)
+        return out
     except Exception as e:
         return "ERR %s" % e
+
+
+_sum = {"t": 0.0, "busy": False}
+
+
+def maybe_summarize():
+    """后台滚动摘要：每 10 分钟检查一次，按群压缩老消息，失败静默。"""
+    if _sum["busy"] or time.time() - _sum["t"] < 600:
+        return
+    _sum["busy"] = True
+    _sum["t"] = time.time()
+
+    def _run():
+        try:
+            from . import ai_reply
+            for room in list(ROOMS):
+                try:
+                    memory.summarize(room, ai_reply.summarize, log=log)
+                except Exception as e:
+                    log("mem-sum fail", room, repr(e))
+        finally:
+            _sum["busy"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def _on_signal(signum, frame):
@@ -257,16 +349,22 @@ def main():
     log("auto-reply start pid=%d rooms=%s bot=%s mode=%s"
         % (os.getpid(), list(ROOMS), BOT, CFG["mode"]))
     st = load_state()
+    threading.Thread(target=names.build, daemon=True).start()
     threading.Thread(target=announce, args=("start",), daemon=True).start()
     while not _stop.is_set():
         try:
             if pull() and snapshot():
-                for room, lid, txt, rs in new_msgs(st):
+                for room, lid, txt, rs, ct in new_msgs(st):
                     if _stop.is_set():
                         break
                     who = sender_name(rs)
                     if who == SELF:
                         continue
+                    # 所有群消息先入记忆库（不只是 @ 机器人的），供后续按需检索
+                    try:
+                        memory.record(room, lid, who, names.display(who, SELF, BOT), txt, ct)
+                    except Exception as e:
+                        log("mem-rec fail", repr(e))
                     if ("@" + BOT) not in txt and ("@%s " % BOT) not in txt and ("@%s\u2005" % BOT) not in txt:
                         continue
                     rid = "%s:%s" % (room, lid)
@@ -285,7 +383,7 @@ def main():
                     except Exception as e:
                         log("SCHED-CMD-ERR", repr(e))
                     if not reply:
-                        reply = gen_reply(txt)
+                        reply = gen_reply(txt, room)
                     th.join(timeout=6)
                     log("HIT", room, lid, who, repr(txt[:60]))
                     res = send(room, reply)
@@ -305,6 +403,10 @@ def main():
             scheduler.tick(log=log, send=send)
         except Exception as e:
             log("SCHED-ERR", repr(e))
+        try:
+            maybe_summarize()
+        except Exception as e:
+            log("MEM-ERR", repr(e))
         _stop.wait(POLL)
     save_state(st)
     announce("stop")

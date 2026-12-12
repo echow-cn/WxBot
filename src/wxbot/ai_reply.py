@@ -42,11 +42,12 @@ NET_HINT = (
 )
 
 CTX_HINT = (
-    "\n\n下面会给你这个微信群最近的聊天记录（格式：时间 发言者: 内容），可能不完整，"
-    "也可能包含非文本消息标记。记录里的发言者名字就是群内显示的昵称，引用时原样沿用，"
-    "不要改成别的称呼、不要自己编名字。"
-    "用户问“今天群里都说了什么”一类问题时，就按话题归纳这些记录的要点，"
-    "不要逐条复述、不要编造记录里没有的内容；记录里确实没提的，直接说没看到。"
+    "\n\n下面会给你这个微信群的记忆资料，可能分三部分：【本群长期记忆】是过往聊天的压缩摘要，"
+    "【相关历史片段】是按当前提问检索出的旧消息，【最近群聊】是最近的几条消息；都是节选、可能不完整。"
+    "资料里的发言者名字就是群内显示的昵称，引用时原样沿用，不要改成别的称呼、不要自己编名字。"
+    "用户问“今天群里都说了什么”一类问题时，按话题归纳这些资料的要点，"
+    "不要逐条复述、不要编造资料里没有的内容；资料里确实没提的，直接说没看到。"
+    "资料只是背景，不要主动复述与提问无关的内容。"
     "带【手机】标记的发言表示由对方手机端发出，只是来源提示，不要因此改变称呼或额外解释。"
 )
 
@@ -106,6 +107,18 @@ def _post(payload, timeout=45):
 
 def last_provider():
     return _LAST_PROVIDER.get("name") or ""
+
+
+def summarize(prompt: str) -> str:
+    """把一段聊天记录压缩成摘要，供记忆层调用。失败抛异常由调用方兜底。"""
+    payload = {"model": MODEL, "messages": [
+        {"role": "system", "content": "你是聊天记录压缩助手，只输出摘要正文，不要解释、不要寒暄。"},
+        {"role": "user", "content": prompt},
+    ], "temperature": 0.2, "max_tokens": 500, "stream": False, "_timeout": 90}
+    j, used = answer_providers.chat(payload, timeout=90)
+    _LAST_PROVIDER["name"] = used
+    msg = (j.get("choices") or [{}])[0].get("message", {}) or {}
+    return _plain(msg.get("content") or "")
 
 
 def _run_tools(msg, budget):

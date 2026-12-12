@@ -4,6 +4,16 @@
 
 ## 2026-12-12
 
+### 群记忆上下文（替代全量聊天记录）
+- 新增 `memory.py`：群消息全量落库（`var/memory.db`），按 `room + local_id` 去重；`msg_fts` 建 trigram 索引。
+- 回复时不再把整段群聊记录交给模型，改为按预算拼装「本群长期记忆 + 相关历史片段 + 最近群聊」，默认 1500 字符，可用 `memory_budget` 调整。
+- 每群滚动摘要：新增满 60 条触发一次，用回答通道压缩成要点留存，`upto_id` 标记已压缩位置。
+- 新增 `names.py`：从 `contact.db` 解出 wxid 对应的备注/昵称（内存缓存 6 小时，不落盘），上下文里不再出现裸 wxid。
+- 消息入库统一清洗：剥掉 `wxid:
+` 前缀与 `@[發]` 标记、去损坏字符、多行压单行、上下线播报不入库。
+- 新增命令 `memory stats` / `memory backfill N`，可把快照里最近 N 条历史补进记忆库。
+- 新增配置 `memory_db`、`memory_budget`；`WXBOT_MEMORY_DB` 可覆盖库路径。
+
 ### 定时任务权限
 - 新增 `task_admins` 配置（wxid 白名单），群内定时任务指令只对 `y.`（`wxid_ruere5udey9a22`）和机器人 `[發]`（`sn-forever`）开放。
 - 身份取自消息库 `Name2Id` 的真实 `real_sender_id`，不解析正文自称，改昵称无法绕过；未授权者只收到“仅限管理员使用”，任务表不变。

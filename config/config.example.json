@@ -19,6 +19,8 @@
   "deny_rooms": [],
   "poll_seconds": 2,
   "ai_timeout": 15,
+  "memory_db": "",
+  "memory_budget": 1500,
   "notify_on_start": true,
   "notify_on_stop": true,
   "start_text": "【{bot}】已上线。群里 @我 即可收到自动回复。",

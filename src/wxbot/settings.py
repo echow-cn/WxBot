@@ -33,6 +33,9 @@ DEFAULTS = {
     # 允许在群里下定时任务指令的 wxid 白名单；为空表示禁止所有人
     "task_admins": [],
     "poll_seconds": 2,
+    # 群记忆：消息库路径与单次注入上下文的字符预算
+    "memory_db": "",
+    "memory_budget": 1500,
     "ai_timeout": 15,
     "notify_on_start": True,
     "notify_on_stop": True,
