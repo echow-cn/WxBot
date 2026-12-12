@@ -145,6 +145,17 @@ python3 -m wxbot task run t1                                # 立即执行一次
 
 群内自然语言指令（在监听群里 @机器人）：
 
+**权限**：定时任务指令只对 `config.json` 里 `task_admins` 列出的 wxid 开放，其他人发同类指令不会执行，机器人只回一句“仅限管理员使用”。身份取自消息库 `Name2Id` 的真实发送者 wxid，不采信消息正文里的任何自称，改昵称无效。`task_admins` 为空表示谁都不能在群里下指令（命令行仍可用）。
+
+当前白名单：
+
+| 昵称 | wxid |
+| --- | --- |
+| y. | `wxid_ruere5udey9a22` |
+| [發]（机器人自己） | `sn-forever` |
+
+加人只需在 `config.json` 的 `task_admins` 里追加 wxid 后重跑 `./deploy/install.sh` 并重启 auto-reply，或用环境变量 `WX_TASK_ADMINS="wxid_a,wxid_b"`。
+
 | 说法 | 效果 |
 | --- | --- |
 | `@[發] 查看定时任务` | 列出全部任务 |

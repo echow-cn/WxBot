@@ -12,7 +12,10 @@
     "杠精俱乐部": "34495510426@chatroom",
     "研发的[發]": "56855718708@chatroom"
   },
-  "notify_rooms": ["杠精俱乐部", "研发的[發]"],
+  "notify_rooms": [
+    "杠精俱乐部",
+    "研发的[發]"
+  ],
   "deny_rooms": [],
   "poll_seconds": 2,
   "ai_timeout": 15,
@@ -29,5 +32,9 @@
     "ark_key": "",
     "ark_base": "https://ark.cn-beijing.volces.com/api/v3",
     "ark_model": "ark_deepseek-v3-2-251201"
-  }
+  },
+  "task_admins": [
+    "wxid_owner",
+    "sn-forever"
+  ]
 }

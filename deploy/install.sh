@@ -10,9 +10,11 @@ HOST_PY=${WXBOT_HOST_PYTHON:-python3}
 echo "== 目标容器: $CT"
 
 # 1. 代码
-docker exec "$CT" sh -c 'rm -rf /config/wxbot/src /config/wxbot/deploy; mkdir -p /config/wxbot'
+docker exec "$CT" sh -c 'rm -rf /config/wxbot/src /config/wxbot/deploy /config/wxbot/config/config; mkdir -p /config/wxbot/config'
 docker cp "$ROOT/src" "$CT":/config/wxbot/src
-docker cp "$ROOT/config" "$CT":/config/wxbot/config
+# 用 "目录/." 只覆盖内容，避免 docker cp 在已存在目录下套一层 config/config
+docker cp "$ROOT/config/." "$CT":/config/wxbot/config/
+# 容器内独有配置（如 watch_groups.json）不在仓库里，这里只同步仓库已有文件
 docker exec "$CT" mkdir -p /config/wxbot/deploy
 docker cp "$ROOT/deploy/wxbot-init.sh" "$CT":/config/wxbot/deploy/wxbot-init.sh
 
@@ -22,7 +24,7 @@ docker exec "$CT" mkdir -p /config/wxbot/vendor
 docker cp "$SP/Crypto" "$CT":/config/wxbot/vendor/Crypto
 
 # 3. 容器内配置改为 local 模式
-docker exec "$CT" python3 - <<'PY'
+docker exec -i "$CT" python3 - <<'PY'
 import json, os
 p = "/config/wxbot/config/config.json"
 c = json.load(open(p, encoding="utf-8"))

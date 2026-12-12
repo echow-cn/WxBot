@@ -497,11 +497,27 @@ def _strip_verbs(body):
     return s
 
 
-def handle_message(text, room, send=None, log=None):
-    """在处理群消息时调用：若是定时任务指令则执行并返回回复文案，否则返回 None。"""
+def is_task_admin(who):
+    """定时任务指令只对白名单 wxid 开放；名单为空表示谁都不给。"""
+    w = (who or "").strip().lower()
+    if not w:
+        return False
+    return w in settings.task_admins()
+
+
+def handle_message(text, room, send=None, log=None, who=None):
+    """在处理群消息时调用：若是定时任务指令则执行并返回回复文案，否则返回 None。
+
+    who 必须是消息库里取到的真实发送者 wxid，并在 task_admins 白名单内，
+    否则一律不执行，不采信消息文本里的任何自称。
+    """
     intent = parse_intent(text)
     if not intent:
         return None
+    if not is_task_admin(who):
+        if log:
+            log("TASK-DENY", room, who or "(unknown)", repr((text or "")[:40]))
+        return "定时任务指令仅限管理员使用，你没有权限。"
     act = intent.get("action", "create")
     if act == "list":
         ts = list_tasks()

@@ -281,7 +281,7 @@ def main():
                     reply = None
                     try:
                         from . import scheduler
-                        reply = scheduler.handle_message(txt, room, send=send, log=log)
+                        reply = scheduler.handle_message(txt, room, send=send, log=log, who=who)
                     except Exception as e:
                         log("SCHED-CMD-ERR", repr(e))
                     if not reply:

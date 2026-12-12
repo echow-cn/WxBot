@@ -30,6 +30,8 @@ DEFAULTS = {
     },
     "notify_rooms": ["杠精俱乐部", "研发的[發]"],
     "deny_rooms": [],
+    # 允许在群里下定时任务指令的 wxid 白名单；为空表示禁止所有人
+    "task_admins": [],
     "poll_seconds": 2,
     "ai_timeout": 15,
     "notify_on_start": True,
@@ -87,8 +89,16 @@ def load(reload=False):
     deny_env = os.environ.get("WX_DENY_ROOMS")
     if deny_env:
         cfg["deny_rooms"] = [x.strip() for x in deny_env.split(",") if x.strip()]
+    admins_env = os.environ.get("WX_TASK_ADMINS")
+    if admins_env:
+        cfg["task_admins"] = [x.strip() for x in admins_env.split(",") if x.strip()]
     _cfg = cfg
     return cfg
+
+
+def task_admins():
+    """定时任务指令的授权 wxid 列表（小写比对）。"""
+    return [str(x).strip().lower() for x in (load().get("task_admins") or []) if str(x).strip()]
 
 
 def ensure_var_dir():
