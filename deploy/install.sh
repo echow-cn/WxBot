@@ -36,6 +36,11 @@ PY
 # 4. 开机自启钩子
 docker exec "$CT" sh -c 'mkdir -p /custom-cont-init.d && cp /config/wxbot/deploy/wxbot-init.sh /custom-cont-init.d/07-wxbot && chmod +x /custom-cont-init.d/07-wxbot'
 
+# 4.5 向量检索运行时（P2，缺失才装）
+if ! docker exec "$CT" test -s /config/wxbot/models/bge-small-zh-v1.5/onnx/model_quantized.onnx; then
+  "$ROOT/deploy/vendor.sh" "$CT"
+fi
+
 # 5. 目录权限
 docker exec "$CT" sh -c 'mkdir -p /config/wxbot/var && chown -R abc:abc /config/wxbot'
 

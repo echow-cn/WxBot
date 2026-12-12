@@ -5,7 +5,7 @@
   python -m wxbot send-api            启动发送 API（默认 127.0.0.1:8910）
   python -m wxbot fast-send 群名 文本 单次发送
   python -m wxbot auto-reply          启动 @ 自动回复守护
-  python -m wxbot memory [stats|backfill N]
+  python -m wxbot memory [stats|backfill N|build|recall|layers|vec]
                                       群记忆库统计 / 回填最近 N 条历史
   python -m wxbot notify start|stop   手动广播上下线
   python -m wxbot keeper              守护检查（cron 每分钟调用）
@@ -96,6 +96,11 @@ def main(argv=None):
             room = argv[2] if len(argv) > 2 else "杠精俱乐部"
             q = argv[3] if len(argv) > 3 else ""
             print(recall.build_context(room, q, budget=1200))
+        elif sub == "vec":
+            from . import recall
+            room = argv[2] if len(argv) > 2 and argv[2] != "all" else None
+            n = recall.backfill_vec(room, log=lambda *a: print(*a, file=sys.stderr))
+            print(json.dumps({"vectors_added": n, "layers": recall.stats(room)}, ensure_ascii=False))
         elif sub == "layers":
             from . import recall
             print(json.dumps(recall.stats(argv[2] if len(argv) > 2 else None), ensure_ascii=False))

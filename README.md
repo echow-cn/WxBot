@@ -28,7 +28,8 @@ WxBot/
 │   ├── wx_auto_reply.py  # 自动回复主循环（含上下线通知接入）
 │   ├── ai_reply.py       # AI 回复生成（多通道，失败降级规则回复）
 │   ├── memory.py         # 记忆底层：消息落库、FTS 索引、关键词召回、最近消息
-│   ├── recall.py         # 分层记忆：话题段/事实/画像、夜间巩固、分层上下文拼装
+│   ├── recall.py         # 分层记忆：话题段/事实/画像、夜间巩固、混合检索与上下文拼装
+│   ├── embed.py          # 本地向量编码：bge 中文模型 ONNX（CPU，int8）
 │   ├── names.py          # 昵称解析：wxid → 备注/昵称（内存缓存，不落盘）
 │   ├── answer_providers.py # AI 通道实现（DeepSeek / Ark / Marvis）
 │   ├── web_tools.py      # 联网工具：搜索、天气、行情
@@ -98,7 +99,8 @@ docker compose up -d
 | `memory backfill 200` | 把快照里最近的 200 条历史补进记忆库 |
 | `memory build [群名\|all]` | 巩固：切话题段、抽事实、归纳画像（可反复增量执行） |
 | `memory recall 群名 问题` | 按问题打印将要注入模型的分层上下文，用于排查召回 |
-| `memory layers` | 查看话题段/事实/画像三层数量 |
+| `memory layers` | 查看话题段/事实/画像三层数量与向量条数 |
+| `memory vec [群名\|all]` | 给历史话题段/事实回填向量（P2 语义检索，可反复增量执行） |
 | `supervisor` | 前台启动自愈守护 |
 
 ## 5. 配置

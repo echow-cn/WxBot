@@ -7,13 +7,14 @@
   L3 画像   -> profile 表（群规则、成员身份、偏好）
 
 检索：事实精确匹配 + 话题段匹配 + 原文关键词，三路打分合并，带时间衰减。
+    可用本地向量时（embed.py），事实/话题段叠加语义相似度，解决“换说法”召回。
 巩固：consolidate() 从巩固进度之后继续切段抽事实，可反复增量调用。
 """
 import json
 import re
 import time
 
-from . import memory
+from . import embed, memory
 
 GAP = 6 * 3600      # 段内时间跨度超过 6 小时就切段
 MAX_EP_MSGS = 40    # 单段最多消息条数
@@ -48,6 +49,17 @@ create table if not exists profile(
 
 create table if not exists memo(
     room text primary key, upto_id integer, mtime integer
+);
+
+create table if not exists vec(
+    kind text not null, ref integer not null, room text not null,
+    dim integer, v blob, mtime integer,
+    primary key(kind, ref)
+);
+create index if not exists idx_vec_room on vec(room, kind);
+
+create table if not exists vec_meta(
+    k text primary key, v text, mtime integer
 );
 """
 
@@ -114,6 +126,123 @@ def _set_memo(room, upto):
         c.close()
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- 向量层
+def _store_vecs(rows, log=None):
+    """rows: [(kind, ref, room, text)]，批量编码后写入 vec 表，返回写入条数。"""
+    if not rows:
+        return 0
+    vecs = embed.embed([r[3] for r in rows])
+    if not vecs or len(vecs) != len(rows):
+        return 0
+    try:
+        c = _conn()
+        for (kind, ref, room, _txt), v in zip(rows, vecs):
+            c.execute(
+                "insert into vec(kind,ref,room,dim,v,mtime) values(?,?,?,?,?,?) "
+                "on conflict(kind,ref) do update set room=excluded.room,dim=excluded.dim,"
+                "v=excluded.v,mtime=excluded.mtime",
+                (kind, int(ref), room, len(v) // 4, v, int(time.time())),
+            )
+        c.commit()
+        c.close()
+        _vmat.clear()   # 新向量写入后让缓存失效
+        return len(rows)
+    except Exception as e:
+        if log:
+            log("MEM-VEC-ERR", repr(e)[:120])
+        return 0
+
+
+_vmat = {}      # (kind, room) -> (ts, refs, matrix)  向矩阵缓存，避免每次读全表
+_VMAT_TTL = 30
+
+
+def _vec_table(kind, room):
+    """取该群某类向量矩阵，带 30 秒缓存。返回 (refs, matrix)。"""
+    key = (kind, room)
+    now = time.time()
+    hit = _vmat.get(key)
+    if hit and now - hit[0] < _VMAT_TTL:
+        return hit[1], hit[2]
+    try:
+        c = _conn()
+        rows = c.execute("select ref,v from vec where room=? and kind=?", (room, kind)).fetchall()
+        c.close()
+    except Exception:
+        return [], None
+    if not rows:
+        _vmat[key] = (now, [], None)
+        return [], None
+    refs = [r[0] for r in rows]
+    mat = embed.stack([r[1] for r in rows])
+    if mat is None:
+        return [], None
+    _vmat[key] = (now, refs, mat)
+    return refs, mat
+
+
+def _vec_scores(kind, room, qvec=None, query=""):
+    """返回 {ref: 余弦}；无可用向量时返回空字典。"""
+    if qvec is None and query:
+        vv = embed.embed([query])
+        qvec = vv[0] if vv else None
+    if not qvec:
+        return {}
+    refs, mat = _vec_table(kind, room)
+    if not refs or mat is None:
+        return {}
+    scores = embed.cos_matrix(qvec, mat)
+    if not scores or len(scores) != len(refs):
+        return {}
+    return dict(zip(refs, scores))
+
+
+def backfill_vec(room=None, kinds=("episode", "fact"), log=None, limit=4000):
+    """给还没有向量的 episode/fact 补向量（历史数据一次性回填/模型变更后重建）。"""
+    if not init():
+        return 0
+    if not embed.available():
+        if log:
+            log("MEM-VEC-NA", "embedding unavailable: %s" % embed.status().get("err"))
+        return 0
+    total = 0
+    for kind in kinds:
+        todo = []
+        try:
+            c = _conn()
+            if kind == "episode":
+                where = "where e.id not in (select ref from vec where kind='episode')"
+                if room:
+                    where += " and e.room=?"
+                rows = c.execute(
+                    "select e.id,e.room,e.text,e.keywords,e.members from episode e " + where +
+                    " order by e.id limit ?", ((room, limit) if room else (limit,))).fetchall()
+                todo = [(kind, r[0], r[1], "%s %s %s" % (r[2] or "", r[3] or "", r[4] or ""))
+                        for r in rows]
+            else:
+                where = "where f.id not in (select ref from vec where kind='fact')"
+                if room:
+                    where += " and f.room=?"
+                rows = c.execute(
+                    "select f.id,f.room,f.subject,f.attr,f.value,"
+                    "(select e.keywords from episode e where e.room=f.room "
+                    " and e.start_id<=f.src_msg and e.end_id>=f.src_msg order by e.start_ts desc limit 1) kw "
+                    "from fact f " + where + " order by f.id limit ?",
+                    ((room, limit) if room else (limit,))).fetchall()
+                todo = [(kind, r[0], r[1], "%s %s %s %s" % (r[2] or "", r[3] or "", r[4] or "",
+                                                            r[5] or "")) for r in rows]
+            c.close()
+        except Exception as e:
+            if log:
+                log("MEM-VEC-SEL-ERR", kind, repr(e)[:120])
+            continue
+        n = _store_vecs(todo, log)
+        total += n
+        if log:
+            log("MEM-VEC-BF", kind, "rows=%d done=%d" % (len(todo), n))
+    return total
 
 
 # ---------------------------------------------------------------- 切段
@@ -190,14 +319,23 @@ def consolidate(room, chat_fn, log=None, budget=BATCH, pause=0.3):
         mem = [str(x)[:20] for x in (data.get("members") or []) if str(x).strip()][:8]
         if not summary:
             summary = "；".join(kws[:4]) or "（空段）"
+        vec_rows = []
         try:
             c = _conn()
-            c.execute(
+            cur = c.execute(
                 "insert or ignore into episode(room,start_id,end_id,start_ts,end_ts,members,keywords,text,mtime) "
                 "values(?,?,?,?,?,?,?,?,?)",
                 (room, seg[0][0], seg[-1][0], int(seg[0][1]), int(seg[-1][1]),
                  "、".join(mem), " ".join(kws), summary, int(time.time())),
             )
+            eid = cur.lastrowid
+            if not eid:
+                r = c.execute("select id from episode where room=? and start_id=?",
+                              (room, seg[0][0])).fetchone()
+                eid = r[0] if r else 0
+            if eid:
+                vec_rows.append(("episode", eid, room, "%s %s %s" % (summary, " ".join(kws),
+                                                                     "、".join(mem))))
             for f in (data.get("facts") or []):
                 if not isinstance(f, dict):
                     continue
@@ -212,11 +350,18 @@ def consolidate(room, chat_fn, log=None, budget=BATCH, pause=0.3):
                     "ts=excluded.ts,src_msg=excluded.src_msg,mtime=excluded.mtime",
                     (room, sub, attr, val, int(seg[-1][1]), int(seg[-1][0]), int(time.time())),
                 )
+                r = c.execute("select id from fact where room=? and subject=? and attr=?",
+                              (room, sub, attr)).fetchone()
+                if r:
+                    vec_rows.append(("fact", r[0], room, "%s %s %s %s" % (
+                        sub, attr, val, " ".join(kws))))
             c.commit()
             c.close()
         except Exception as e:
             if log:
                 log("MEM-EP-ERR", room, repr(e))
+        if vec_rows:
+            _store_vecs(vec_rows, log)
         _set_memo(room, seg[-1][0])
         done += len(seg)
         if log:
@@ -310,24 +455,38 @@ def _tokens(q):
     return memory._keywords(q, limit=8)
 
 
-def search_facts(room, query, limit=12):
+SEM_MIN = 0.38      # 语义相似度低于此值视为不相关（bge-base-zh int8 实测：相关 0.44~0.58，无关 0.23~0.34）
+SEM_W = 14.0        # 语义分权重：cos=0.44 约 0.8 分，cos=0.58 约 2.8 分（≈1~1.5 个关键词命中）
+
+
+def _sem(cos):
+    """把余弦相似度映射成可加分的语义分。"""
+    try:
+        return max(0.0, float(cos) - SEM_MIN) * SEM_W
+    except Exception:
+        return 0.0
+
+
+def search_facts(room, query, limit=12, qvec=None):
     kws = _tokens(query)
-    if not kws:
+    vs = _vec_scores("fact", room, qvec, query)
+    if not kws and not vs:
         return []
     try:
         c = _conn()
         rows = c.execute(
-            "select subject,attr,value,ts from fact where room=? order by mtime desc limit 800",
+            "select id,subject,attr,value,ts from fact where room=? order by mtime desc limit 800",
             (room,),
         ).fetchall()
         c.close()
     except Exception:
         return []
     scored = []
-    for sub, attr, val, ts in rows:
+    for fid, sub, attr, val, ts in rows:
         blob = "%s %s %s" % (sub, attr, val)
         hit = sum(1 for w in kws if w in blob)
-        if not hit:
+        cos = vs.get(fid, 0.0)
+        if not hit and cos < SEM_MIN:
             continue
         # 主体命中比值命中更重要
         s = hit * 2.0
@@ -335,18 +494,21 @@ def search_facts(room, query, limit=12):
             s += 3.0
         if any(w in (attr or "") for w in kws):
             s += 1.5
+        s += _sem(cos)
         s *= 0.7 + 0.3 * _fresh(ts)
-        scored.append((s, sub, attr, val, ts))
-    scored.sort(key=lambda x: -x[0])
+        scored.append((s, sub, attr, val, ts, hit))
+    # 有关键词命中者排在纯语义命中之前，避免语义把字面命中挤掉
+    scored.sort(key=lambda x: (-(1 if x[5] else 0), -x[0]))
     return scored[:limit]
 
 
-def search_episodes(room, query, limit=6):
+def search_episodes(room, query, limit=6, qvec=None):
     kws = _tokens(query)
+    vs = _vec_scores("episode", room, qvec, query)
     try:
         c = _conn()
         rows = c.execute(
-            "select id,start_ts,end_ts,members,keywords,text from episode where room=? "
+            "select id,start_id,end_id,start_ts,end_ts,members,keywords,text from episode where room=? "
             "order by end_ts desc limit 600",
             (room,),
         ).fetchall()
@@ -354,15 +516,59 @@ def search_episodes(room, query, limit=6):
     except Exception:
         return []
     out = []
-    for eid, st, et, members, kws_, text in rows:
+    for eid, sid, eid2, st, et, members, kws_, text in rows:
         hit = sum(1 for w in kws if w and (w in (text or "") or w in (kws_ or "") or w in (members or "")))
-        if hit == 0:
+        cos = vs.get(eid, 0.0)
+        if hit == 0 and cos < SEM_MIN:
             continue
         s = hit * 1.5 + (1.0 if any(w in (members or "") for w in kws) else 0)
+        s += _sem(cos)
         s *= 0.6 + 0.4 * _fresh(et)
-        out.append((s, st, et, members, text))
+        out.append((s, eid, sid, eid2, st, et, members, text))
     out.sort(key=lambda x: -x[0])
     return out[:limit]
+
+
+def _episode_facts(room, eps, qvec=None, per=12, maxn=4, cap=300):
+    """话题扩展：命中的话题段内，按语义相关度挑出事实补充上下文。
+
+    段内事实可能多达十几条，直接按 id 取会漏掉真正被问到的细节，
+    因此用 vec 表里现成的 fact 向量做一次余弦排序。
+    """
+    try:
+        c = _conn()
+        cand, seen = [], set()
+        vs = _vec_scores("fact", room, qvec) if qvec else {}
+        for item in eps:
+            sid, rid = item[2], item[3]
+            if not sid or not rid:
+                continue
+            rows = c.execute(
+                "select id,subject,attr,value from fact where room=? "
+                "and src_msg>=? and src_msg<=? order by id limit ?",
+                (room, sid, rid, per)).fetchall()
+            for fid, sub, attr, val in rows:
+                key = (sub, attr)
+                if key in seen:
+                    continue
+                seen.add(key)
+                cand.append((vs.get(fid, 0.0), sub, attr, val))
+        c.close()
+        if not cand:
+            return ""
+        cand.sort(key=lambda x: -x[0])
+        out, size = [], 0
+        for cos, sub, attr, val in cand:
+            if len(out) >= maxn:
+                break
+            line = "· %s（%s）：%s" % (sub, attr, memory._clean(val, 70))
+            if size + len(line) > cap:
+                break
+            out.append(line)
+            size += len(line)
+        return ("【同段补充事实】\n" + "\n".join(out)) if out else ""
+    except Exception:
+        return ""
 
 
 def _fresh(ts):
@@ -389,20 +595,26 @@ def build_context(room, query="", budget=0):
         lines = []
         for _k, v in pf:
             line = "· " + v
-            if used + len(line) > budget * 0.3:
+            if used + len(line) > budget * 0.22:
                 break
             lines.append(line)
             used += len(line)
         if lines:
             parts.append("【群约定与长期话题】\n" + "\n".join(lines))
 
-    fs = search_facts(room, query, limit=10)
+    qvec = None
+    if query:
+        vv = embed.embed([query])
+        qvec = vv[0] if vv else None
+
+    fs = search_facts(room, query, limit=10, qvec=qvec)
     if fs:
         lines = []
-        for _s, sub, attr, val, ts in fs:
+        for _s, sub, attr, val, ts, _hit in fs:
             line = "· %s（%s）：%s  [%s]" % (
-                sub, attr, val, time.strftime("%m-%d", time.localtime(ts)) if ts else "?")
-            if used + len(line) > budget * 0.4:
+                sub, attr, memory._clean(val, 90),
+                time.strftime("%m-%d", time.localtime(ts)) if ts else "?")
+            if used + len(line) > budget * 0.5:
                 break
             lines.append(line)
             used += len(line)
@@ -411,10 +623,10 @@ def build_context(room, query="", budget=0):
             parts.append(block)
             used += 12
 
-    eps = search_episodes(room, query, limit=5)
+    eps = search_episodes(room, query, limit=5, qvec=qvec)
     if eps:
         lines = []
-        for _s, st, et, members, text in eps:
+        for _s, _eid, _sid, _rid, st, et, members, text in eps:
             line = "· %s %s（%s）：%s" % (
                 time.strftime("%m-%d %H:%M", time.localtime(st)),
                 "-" + time.strftime("%H:%M", time.localtime(et)) if et - st > 600 else "",
@@ -426,6 +638,10 @@ def build_context(room, query="", budget=0):
         if lines:
             block = "【相关事件】\n" + "\n".join(lines)
             parts.append(block)
+            tail = _episode_facts(room, eps[:3], qvec)
+            if tail:
+                parts.append(tail)
+                used += len(tail)
 
     hits = memory.search(room, query, limit=6) if query else []
     lines = []
@@ -463,9 +679,10 @@ def stats(room=None):
         ep = c.execute("select count(1) from episode " + where, args).fetchone()[0]
         ft = c.execute("select count(1) from fact " + where, args).fetchone()[0]
         pf = c.execute("select count(1) from profile " + where, args).fetchone()[0]
+        vc = c.execute("select count(1) from vec " + where, args).fetchone()[0]
         rows = c.execute("select room,count(1) from episode group by room").fetchall()
         c.close()
         return {"episodes": int(ep or 0), "facts": int(ft or 0), "profile": int(pf or 0),
-                "by_room": dict(rows)}
+                "vectors": int(vc or 0), "by_room": dict(rows), "embed": embed.status()}
     except Exception:
         return {}
