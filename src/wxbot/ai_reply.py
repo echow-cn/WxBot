@@ -121,6 +121,18 @@ def summarize(prompt: str) -> str:
     return _plain(msg.get("content") or "")
 
 
+def extract(prompt: str, max_tokens: int = 900) -> str:
+    """结构化抽取专用：低温度、只输出 JSON 正文。"""
+    payload = {"model": MODEL, "messages": [
+        {"role": "system", "content": "你是信息抽取器，只输出合法 JSON，不要解释、不要 markdown 围栏。"},
+        {"role": "user", "content": prompt},
+    ], "temperature": 0.1, "max_tokens": max_tokens, "stream": False, "_timeout": 120}
+    j, used = answer_providers.chat(payload, timeout=120)
+    _LAST_PROVIDER["name"] = used
+    msg = (j.get("choices") or [{}])[0].get("message", {}) or {}
+    return _plain(msg.get("content") or "")
+
+
 def _run_tools(msg, budget):
     """执行模型请求的工具，返回 (tool_msgs, 剩余预算)"""
     out = []

@@ -150,9 +150,14 @@ def gen_reply(text, room=""):
     ctx = ""
     if room:
         try:
-            ctx = memory.build_context(room, body)
+            from . import recall
+            ctx = recall.build_context(room, body)
         except Exception as e:
             log("mem-ctx fail", repr(e))
+            try:
+                ctx = memory.build_context(room, body)
+            except Exception:
+                ctx = ""
     global _ai
     if _ai is None:
         try:
@@ -294,26 +299,30 @@ def send(room, text, at_all=False):
         return "ERR %s" % e
 
 
-_sum = {"t": 0.0, "busy": False}
+_con = {"t": 0.0, "busy": False}
 
 
 def maybe_summarize():
-    """后台滚动摘要：每 10 分钟检查一次，按群压缩老消息，失败静默。"""
-    if _sum["busy"] or time.time() - _sum["t"] < 600:
+    """后台巩固：增量切段抽事实；凌晨 3 点那一轮全量追平。失败静默。"""
+    if _con["busy"] or time.time() - _con["t"] < 600:
         return
-    _sum["busy"] = True
-    _sum["t"] = time.time()
+    _con["busy"] = True
+    _con["t"] = time.time()
+    deep = time.localtime().tm_hour == 3
 
     def _run():
         try:
-            from . import ai_reply
+            from . import ai_reply, recall
             for room in list(ROOMS):
                 try:
-                    memory.summarize(room, ai_reply.summarize, log=log)
+                    for _ in range(8 if deep else 1):
+                        n = recall.consolidate(room, ai_reply.extract, log=log, budget=120)
+                        if n == 0:
+                            break
                 except Exception as e:
-                    log("mem-sum fail", room, repr(e))
+                    log("mem-con fail", room, repr(e))
         finally:
-            _sum["busy"] = False
+            _con["busy"] = False
 
     threading.Thread(target=_run, daemon=True).start()
 

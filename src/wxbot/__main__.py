@@ -77,6 +77,28 @@ def main(argv=None):
             from . import wx_auto_reply
             n = int(argv[2]) if len(argv) > 2 else 200
             print(json.dumps(wx_auto_reply.backfill(n), ensure_ascii=False))
+        elif sub == "build":
+            from . import ai_reply, recall
+            rooms = [argv[2]] if len(argv) > 2 and argv[2] != "all" else ["杠精俱乐部", "研发的[發]"]
+            for r in rooms:
+                total, rounds = 0, 0
+                while rounds < 60:
+                    n = recall.consolidate(r, ai_reply.extract,
+                                           log=lambda *a: print(*a, file=sys.stderr))
+                    total += n
+                    rounds += 1
+                    if n == 0:
+                        break
+                print(json.dumps({"room": r, "msgs": total, "layers": recall.stats(r)},
+                                 ensure_ascii=False))
+        elif sub == "recall":
+            from . import recall
+            room = argv[2] if len(argv) > 2 else "杠精俱乐部"
+            q = argv[3] if len(argv) > 3 else ""
+            print(recall.build_context(room, q, budget=1200))
+        elif sub == "layers":
+            from . import recall
+            print(json.dumps(recall.stats(argv[2] if len(argv) > 2 else None), ensure_ascii=False))
         else:
             print(json.dumps(memory.stats(argv[2] if len(argv) > 2 else None), ensure_ascii=False))
         return 0
