@@ -19,7 +19,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from . import runtime, settings
+from . import content, runtime, settings
 from . import wx_send_api as W
 from .wal_apply import build_snapshot
 
@@ -103,7 +103,7 @@ def _check_new(room, rid, since_id, text, tries=6, delay=0.5):
                 for lid, lt, mc in rows:
                     if lt != 1:
                         continue
-                    t = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                    t = content.decode(mc)
                     if _text_match(t, text):
                         return True, lid
             except Exception:

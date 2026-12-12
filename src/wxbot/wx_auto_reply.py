@@ -19,7 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "wxbot"
 
-from . import memory, names, notify, runtime, settings
+from . import content, memory, names, notify, runtime, settings
 from .wal_apply import build_snapshot
 
 CFG = settings.load()
@@ -106,7 +106,7 @@ def new_msgs(st):
                 if lt != 1:
                     continue
                 try:
-                    t0 = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                    t0 = content.decode(mc)
                 except Exception:
                     continue
                 nm = sender_name(rs)
@@ -119,7 +119,7 @@ def new_msgs(st):
             if lt != 1:
                 continue
             try:
-                txt = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                txt = content.decode(mc)
             except Exception:
                 continue
             out.append((room, lid, txt, rs, ct))
@@ -254,7 +254,7 @@ def backfill(limit=200):
                 if lt != 1:
                     continue
                 try:
-                    txt = mc.decode("utf-8", "replace") if isinstance(mc, bytes) else str(mc)
+                    txt = content.decode(mc)
                 except Exception:
                     continue
                 nm = nmap.get(rs, "")
