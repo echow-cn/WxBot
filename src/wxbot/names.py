@@ -54,6 +54,102 @@ def build(force=False):
     return _CACHE["map"]
 
 
+def _snap_path():
+    return os.path.join(settings.ensure_var_dir(), "live_ct", "contact_snap.db")
+
+
+def _fields(buf):
+    """最小 protobuf 解析，返回 [(field_no, wire, value)]。"""
+    i, n, out = 0, len(buf), []
+    while i < n:
+        key = shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            key |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        f, w = key >> 3, key & 7
+        if w == 0:
+            v = shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                v |= (b & 0x7F) << shift
+                shift += 7
+                if not b & 0x80:
+                    break
+            out.append((f, 0, v))
+        elif w == 2:
+            ln = shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                ln |= (b & 0x7F) << shift
+                shift += 7
+                if not b & 0x80:
+                    break
+            out.append((f, 2, buf[i:i + ln]))
+            i += ln
+        elif w == 5:
+            i += 4
+        elif w == 1:
+            i += 8
+        else:
+            break
+    return out
+
+
+def members(room_username):
+    """群真实成员名单：[(wxid, 群里显示的昵称)]，来自 contact.db 的 chat_room.ext_buffer。"""
+    room = (room_username or "").strip()
+    if not room:
+        return []
+    build()
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % _snap_path(), uri=True)
+        db.text_factory = bytes
+        row = db.execute("select ext_buffer from chat_room where username=?",
+                         (room.encode("utf-8"),)).fetchone()
+        if not row and not room.startswith("wxid_"):
+            row = db.execute("select ext_buffer from chat_room where username=?",
+                             (room,)).fetchone()
+        db.close()
+        if not row or not row[0]:
+            return []
+        out = []
+        for f, w, v in _fields(row[0]):
+            if f != 1 or w != 2:
+                continue
+            sub = {}
+            for f2, w2, v2 in _fields(v):
+                if w2 == 2:
+                    sub[f2] = v2.decode("utf-8", "replace").strip()
+            u = sub.get(1) or ""
+            if not u:
+                continue
+            out.append((u, sub.get(2) or ""))
+        return out
+    except Exception:
+        return []
+
+
+def member_names(room_username, include_self=True, self_wxid=""):
+    """群成员可读名单，优先群昵称，其次备注/昵称。"""
+    if not _CACHE["map"]:
+        build()
+    names, seen = [], set()
+    for u, nick in members(room_username):
+        if not include_self and self_wxid and u == self_wxid:
+            continue
+        nm = nick or _CACHE["map"].get(u) or ("群友" + (u[-4:] if len(u) > 4 else u))
+        if nm and nm not in seen:
+            seen.add(nm)
+            names.append(nm)
+    return names
+
+
 def display(wxid, bot_wxid="", bot_name=""):
     """wxid -> 可读名字。"""
     w = (wxid or "").strip()

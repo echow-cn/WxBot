@@ -320,7 +320,16 @@ def describe(t):
 # ---------------- 执行 ----------------
 
 def _room_members(room, limit=12):
-    """从记忆库里取该群最近发言的成员昵称，供任务 prompt 使用真实人名。"""
+    """该群真实成员昵称：优先 contact.db 群成员表，取不到再退回记忆库最近发言者。"""
+    try:
+        from . import names
+        cfg = settings.load()
+        rid = (cfg.get("reply_rooms") or {}).get(room, "")
+        got = names.member_names(rid, include_self=False, self_wxid=cfg.get("self_wxid", "")) if rid else []
+        if got:
+            return got[:limit]
+    except Exception:
+        pass
     try:
         from . import memory
         c = memory._conn()
