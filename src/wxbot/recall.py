@@ -11,6 +11,7 @@
 巩固：consolidate() 从巩固进度之后继续切段抽事实，可反复增量调用。
 """
 import json
+import os
 import re
 import time
 
@@ -671,6 +672,7 @@ def build_context(room, query="", budget=0):
 
 
 def stats(room=None):
+    """记忆引擎统计：总量、分群明细、向量分布、模型与巩固时间，供 8900 大屏使用。"""
     if not init():
         return {}
     try:
@@ -681,8 +683,48 @@ def stats(room=None):
         pf = c.execute("select count(1) from profile " + where, args).fetchone()[0]
         vc = c.execute("select count(1) from vec " + where, args).fetchone()[0]
         rows = c.execute("select room,count(1) from episode group by room").fetchall()
+        ek = c.execute("select kind,count(1) from vec group by kind").fetchall()
+        dims = c.execute("select dim,count(1) from vec group by dim order by 2 desc").fetchall()
+
+        rooms = {}
+        for (r,) in c.execute("select room from memo order by room").fetchall():
+            rooms[r] = {}
+        for (r,) in c.execute("select distinct room from episode").fetchall():
+            rooms.setdefault(r, {})
+        for r in list(rooms):
+            def _n(sql):
+                try:
+                    return int(c.execute(sql, (r,)).fetchone()[0] or 0)
+                except Exception:
+                    return 0
+            rooms[r] = {
+                "messages": _n("select count(1) from msg where room=?"),
+                "episodes": _n("select count(1) from episode where room=?"),
+                "facts": _n("select count(1) from fact where room=?"),
+                "profile": _n("select count(1) from profile where room=?"),
+                "vectors": _n("select count(1) from vec where room=?"),
+                "last_ts": _n("select coalesce(max(ts),0) from msg where room=?"),
+                "last_ep": _n("select coalesce(max(end_ts),0) from episode where room=?"),
+                "memo_upto": _n("select coalesce(max(upto_id),0) from memo where room=?"),
+                "memo_mtime": _n("select coalesce(max(mtime),0) from memo where room=?"),
+            }
+        last_memo = c.execute("select coalesce(max(mtime),0) from memo").fetchone()[0]
+        recent_facts = c.execute(
+            "select count(1) from fact where mtime>=?", (int(time.time()) - 86400,)).fetchone()[0]
+        sample = []
+        for sub, attr, val, ts, r in c.execute(
+                "select subject,attr,value,ts,room from fact order by mtime desc limit 6"):
+            sample.append({"room": r, "subject": sub, "attr": attr, "value": val, "ts": ts})
         c.close()
+        from . import settings
+        st = embed.status()
         return {"episodes": int(ep or 0), "facts": int(ft or 0), "profile": int(pf or 0),
-                "vectors": int(vc or 0), "by_room": dict(rows), "embed": embed.status()}
-    except Exception:
-        return {}
+                "vectors": int(vc or 0), "by_room": dict(rows), "rooms": rooms,
+                "vec_by_kind": dict(ek), "dims": {str(d): int(n) for d, n in dims},
+                "last_memo_ts": int(last_memo or 0), "facts_24h": int(recent_facts or 0),
+                "facts_sample": sample,
+                "db_mb": round(os.path.getsize(memory.DB_PATH) / 1048576.0, 2),
+                "budget": int(settings.load().get("memory_budget") or 900), "embed": st,
+                "ts": int(time.time())}
+    except Exception as e:
+        return {"err": "%s: %s" % (type(e).__name__, e)}
