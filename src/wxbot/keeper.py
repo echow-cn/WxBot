@@ -30,9 +30,22 @@ def port_open(port):
 
 
 def running(pattern):
+    """只在真正的 python 进程里找，避免 sh -c 包装脚本里含关键词造成误判。"""
     r = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True)
     me = str(os.getpid())
-    return any(p.strip() != me for p in r.stdout.split())
+    for pid in (x.strip() for x in r.stdout.split()):
+        if not pid or pid == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                parts = [p.decode("utf-8", "replace") for p in f.read().split(b"\0") if p]
+        except Exception:
+            continue
+        if not parts or "python" not in os.path.basename(parts[0]):
+            continue
+        if pattern in " ".join(parts):
+            return True
+    return False
 
 
 def start(module_cmd, log_name):

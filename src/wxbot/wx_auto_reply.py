@@ -267,16 +267,17 @@ def backfill(limit=200):
     return out
 
 
-def send(room, text, at_all=False):
+def send(room, text, at_all=False, at_names=None):
     try:
         from . import fast_send as FS
         pre = _warm.get("ok") and _warm.get("room") == room and (time.time() - _warm.get("t", 0)) < 8
-        r = FS.fast_send(room, text, confirm=True, preopened=pre, at_all=at_all)
+        r = FS.fast_send(room, text, confirm=True, preopened=pre, at_all=at_all, at_names=at_names)
         if r.get("ok"):
             _mem_bot(room, text)
             return json.dumps({"ok": True, "fast": 1, "verify": r.get("verify"),
                                "dedup": r.get("dedup"), "by": r.get("verified_by"),
-                               "total_s": r.get("total_s"), "pre": bool(pre)}, ensure_ascii=False)
+                               "total_s": r.get("total_s"), "pre": bool(pre),
+                               "at": r.get("at")}, ensure_ascii=False)
         if r.get("err") == "sent_but_unconfirmed":
             log("SEND-UNCONFIRMED", room, json.dumps(r, ensure_ascii=False)[:180])
             # 输入框已清空说明回车生效，只是消息库没回查到，绝不能重发

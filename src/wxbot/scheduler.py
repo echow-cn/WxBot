@@ -341,6 +341,13 @@ def _room_members(room, limit=12):
         return []
 
 
+def _at_names(task):
+    """需要逐个 @ 群成员时，返回真实昵称列表。"""
+    if not task.get("at_members"):
+        return []
+    return _room_members(task.get("room") or "", limit=8)
+
+
 def render(task, log=None):
     prompt = (task.get("prompt") or "").strip()
     if prompt and task.get("room"):
@@ -392,7 +399,8 @@ def tick(log=None, send=None, now=None):
             try:
                 if send:
                     try:
-                        res = send(t["room"], text, at_all=bool(t.get("at_all")))
+                        res = send(t["room"], text, at_all=bool(t.get("at_all")),
+                                   at_names=_at_names(t))
                     except TypeError:
                         res = send(t["room"], ("@所有人\n" if t.get("at_all") else "") + text)
             except Exception as e:
@@ -427,7 +435,7 @@ def run_now(tid, send, log=None):
     if not text:
         return {"ok": False, "err": "empty_text"}
     try:
-        res = send(t["room"], text, at_all=bool(t.get("at_all")))
+        res = send(t["room"], text, at_all=bool(t.get("at_all")), at_names=_at_names(t))
     except TypeError:
         res = send(t["room"], ("@所有人\n" if t.get("at_all") else "") + text)
     return {"ok": ('"ok": true' in res or '"ok":true' in res), "resp": res[:200]}

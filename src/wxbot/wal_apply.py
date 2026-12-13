@@ -1,6 +1,9 @@
 """把加密的 db + wal 解密并合并成可直接查询的 sqlite 快照"""
 import os, sys, struct, hashlib, hmac, shutil
-from Crypto.Cipher import AES
+try:
+    from Crypto.Cipher import AES
+except Exception:
+    from .aes_shim import AES
 
 PAGE_SZ=4096; SALT_SZ=16; IV_SZ=16; HMAC_SZ=64; RESERVE_SZ=80
 SQLITE_HDR=b'SQLite format 3\x00'

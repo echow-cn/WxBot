@@ -3,7 +3,7 @@
 """昵称解析：把 wxid 映射成群里看得懂的名字。
 
 数据来自微信 contact.db（解密后只读查询），映射只放内存、不落盘。
-优先用备注（remark），其次昵称（nick_name）；查不到时退回“群友xxxx”。
+统一优先用微信昵称（nick_name），不用备注（remark）；群成员场景优先群昵称；查不到时退回“群友xxxx”。
 解密一次约 0.2 秒，缓存 6 小时。
 """
 import os
@@ -43,7 +43,7 @@ def build(force=False):
             u = _s(u).strip()
             if not u:
                 continue
-            nm = (_s(rm).strip() or _s(nk).strip())
+            nm = (_s(nk).strip() or _s(rm).strip())
             if nm:
                 out[u] = nm
         db.close()

@@ -196,6 +196,31 @@ def select_all(w, h):
     return False
 
 
+def select_members(w, h, names):
+    """在群输入框里逐个 @ 指定成员，返回成功选中的名单。
+
+    做法：敲 @ 唤出成员面板 → xdotool 逐字输入昵称过滤 → 回车选中 →
+    复制输入框内容校验昵称确实变成了 @ 提及。失败的项会把残留文字清掉。
+    """
+    picked = []
+    for nm in names or []:
+        nm = (nm or "").strip()
+        if not nm:
+            continue
+        try:
+            W.sh("xdotool key at; sleep 0.9")
+            W.sh("xdotool type --delay 60 '%s'; sleep 1.1" % nm.replace("'", ""))
+            W.sh("xdotool key Return; sleep 0.7")
+            cur = input_text(w, h)
+            if nm in cur:
+                picked.append(nm)
+            else:
+                W.sh("xdotool key ctrl+a; xdotool key BackSpace; sleep 0.2")
+        except Exception:
+            pass
+    return picked
+
+
 def open_only(room, wid=None, geo=None):
     """只打开会话（供预热/并行使用）"""
     if not wid:
@@ -273,7 +298,8 @@ def focus_and_search(room, w, h, key=None):
          % (int(w * FIRST_RESULT[0]), int(h * FIRST_RESULT[1])))
 
 
-def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at_all=False):
+def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at_all=False,
+              at_names=None):
     """retry: 发送后消息库未确认时，重发次数（0 表示不重发）。"""
     t0 = time.time()
     mark = {}
@@ -301,8 +327,16 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at
             return {"ok": False, "err": str(e), "room": room}
     t_open = time.time()
     W.clear_input(w, h)
+    mentioned = []
     if at_all and not select_all(w, h):
         text = "@所有人\n" + text
+    if at_names:
+        mentioned = select_members(w, h, list(at_names))
+        if mentioned:
+            # 真 @ 已插入，正文里的同名 "@名字" 去掉 @，避免重复
+            for nm in mentioned:
+                text = text.replace("@" + nm, nm)
+            text = "\n" + text
     W.type_multiline(text, delay=30)
     t_type = time.time()
     time.sleep(0.25)
@@ -313,6 +347,8 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at
            "ms": int((time.time() - t0) * 1000),
            "stage": {"focus": round(t_win - t0, 2), "open": round(t_open - t_win, 2),
                      "type": round(t_type - t_open, 2), "send": round(t_send - t_type, 2)}}
+    if mentioned:
+        res["at"] = mentioned
     if confirm:
         ok, lid = _check_new(room, rid, before, text, tries=4, delay=0.5)
         res["verify"] = lid if ok else None
