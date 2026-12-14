@@ -60,8 +60,24 @@ def start(module_cmd, log_name):
     return p
 
 
+def gui_guard():
+    """保证微信主窗口尺寸与 X 屏幕一致；掉到登录小窗时自动点“进入微信”。"""
+    sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "deploy", "gui_guard.sh")
+    sh = os.path.normpath(sh)
+    if not os.path.exists(sh):
+        return
+    try:
+        subprocess.run(["sh", sh], timeout=40, capture_output=True)
+    except Exception:
+        pass
+
+
 def main():
     cfg = settings.load()
+    try:
+        gui_guard()
+    except Exception:
+        pass
     acts = []
     if not port_open(cfg["send_port"]):
         start(["send-api"], "send_api.log")

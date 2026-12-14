@@ -158,7 +158,7 @@ def input_text(w, h):
     xclip 读取会 fork 常驻等待新的 selection owner，必须加 timeout，
     否则单次调用会一路卡到 sh 的默认 45 秒超时。
     """
-    ix, iy = int(w * INPUT_POS[0]), int(h * INPUT_POS[1])
+    ix, iy = W.input_xy(w, h)
     try:
         W.sh("xdotool mousemove %d %d click 1; sleep 0.2" % (ix, iy), timeout=8)
         W.sh("printf '' | timeout 2 xclip -selection clipboard -i >/dev/null 2>&1 || true; sleep 0.05",

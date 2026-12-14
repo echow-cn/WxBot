@@ -215,8 +215,13 @@ def verify_room(room, text, tries=3, delay=1.2):
 
 # ---------------- 发送 ----------------
 
+def input_xy(w, h):
+    """输入框落点：靠右侧、贴近窗口底部（不同分辨率下比固定比例更稳）"""
+    return int(w * 0.78), max(int(h * 0.955), h - 38)
+
+
 def clear_input(w, h):
-    ix, iy = int(w * 0.654), int(h * 0.903)
+    ix, iy = input_xy(w, h)
     sh("xdotool mousemove %d %d click 1; sleep 0.4; xdotool key ctrl+a; "
        "xdotool key BackSpace; sleep 0.25" % (ix, iy))
 
@@ -252,16 +257,27 @@ def _find_main():
 
 
 def goto_room_by_search(room):
-    """用全局搜索定位会话，返回 (wid, w, h)，失败返回 (None,0,0)"""
+    """用全局搜索定位会话，返回 (wid, w, h)，失败返回 (None,0,0)
+    用 ctrl+f 唤起搜索面板，不再点击搜索框（坐标会漂移导致点击落空）；
+    输入关键词后用 draft 守卫确认没有误写进会话输入框，避免误发。"""
     key = search_key(room)
     wid, w, h = focus_main()
     if not wid:
         return None, 0, 0
     sh("xdotool windowraise %d; xdotool windowactivate --sync %d; sleep 0.4" % (wid, wid))
-    sh("xdotool mousemove %d %d click 1; sleep 0.9" % (int(w * SEARCH_X), int(h * SEARCH_Y)))
-    sh("xdotool key ctrl+a; xdotool key BackSpace; sleep 0.3")
+    uid = room_ids().get(room)
+    before = norm((drafts() or {}).get(uid, ""))
+    sh("xdotool key --clearmodifiers --window %d ctrl+f; sleep 0.9" % wid)
+    sh("xdotool key --clearmodifiers --window %d ctrl+a; xdotool key --clearmodifiers --window %d BackSpace; sleep 0.3" % (wid, wid))
     type_text(key, 55)
-    sh("sleep 1.8; xdotool key Tab; sleep 0.7; xdotool key Return; sleep 2.2")
+    time.sleep(2.2)
+    now = norm((drafts() or {}).get(uid, ""))
+    if now != before and norm(key) and norm(key) in now:
+        # 搜索面板没打开，关键词落进了会话输入框，立即清掉避免误发
+        print("goto_room_by_search: keyword fell into composer, aborted room=%r" % room, flush=True)
+        clear_input(w, h)
+        return None, 0, 0
+    sh("xdotool key --clearmodifiers --window %d Tab; sleep 0.7; xdotool key --clearmodifiers --window %d Return; sleep 2.2" % (wid, wid))
     return wid, w, h
 
 
