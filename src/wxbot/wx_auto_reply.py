@@ -6,6 +6,7 @@
 监听群、机器人昵称、轮询间隔均在 config/config.json 配置。
 启动与退出时向监听群广播在线状态（notify_on_start / notify_on_stop）。
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -209,15 +210,14 @@ _warm = {"room": None, "t": 0.0, "ok": False}
 
 
 def prewarm(room):
-    """并行预热：先把会话打开，省掉发送时的定位时间"""
+    """已停用：并行打开会话会与发送流程抢同一套 GUI 坐标。
+
+    历史故障（2026-12-15 11:14）：prewarm 打开的会话与 fast_send 实际所在会话不一致，
+    消息被发进另一个群（43188849635@chatroom），日志却记为发送成功。
+    现在统一由 fast_send.ensure_target_room() 串行定位并用 draft 归属强校验。
+    """
     global _warm
-    try:
-        from . import fast_send as FS
-        wid, w, h = FS.W.focus_main()
-        if wid and FS.open_only(room, wid, (w, h)):
-            _warm = {"room": room, "t": time.time(), "ok": True}
-    except Exception as e:
-        log("prewarm err", repr(e))
+    _warm = {"room": None, "t": 0.0, "ok": False}
 
 
 def _mem_bot(room, text):
@@ -270,7 +270,7 @@ def backfill(limit=200):
 def send(room, text, at_all=False, at_names=None):
     try:
         from . import fast_send as FS
-        pre = _warm.get("ok") and _warm.get("room") == room and (time.time() - _warm.get("t", 0)) < 8
+        pre = False  # 预热快路径已停用，必须每次强校验会话归属
         r = FS.fast_send(room, text, confirm=True, preopened=pre, at_all=at_all, at_names=at_names)
         if r.get("ok"):
             _mem_bot(room, text)
@@ -284,6 +284,12 @@ def send(room, text, at_all=False, at_names=None):
             if not r.get("input_still_has_text"):
                 _mem_bot(room, text)
                 return json.dumps({"ok": True, "fast": 1, "unconfirmed": 1}, ensure_ascii=False)
+        if str(r.get("err", "")).startswith(("misrouted", "room_not_located",
+                                             "modal_dialog_blocking", "gui_occluded")):
+            # 这类失败是"没发到目标群"，绝不能再走旧 GUI 链路重发（会重复错发）
+            log("SEND-ABORT", room, json.dumps(r, ensure_ascii=False)[:200])
+            return json.dumps({"ok": False, "err": r.get("err"),
+                               "misrouted_to": r.get("misrouted_to")}, ensure_ascii=False)
         log("fast fail, fallback gui", json.dumps(r, ensure_ascii=False)[:180])
     except Exception as e:
         log("fast err", repr(e))
@@ -354,6 +360,18 @@ def announce(kind):
 
 
 def main():
+    # 单实例锁：supervisor、init 脚本、手工启动可能各拉一份，双进程会互相推进 seen 游标
+    # 并抢 GUI 坐标，导致"消息被另一个进程吞掉"、"重复回复"。拿不到锁直接退出。
+    lock_path = os.path.join(VAR, ".auto_reply.lock")
+    _lk = open(lock_path, "w")
+    try:
+        fcntl.flock(_lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("another auto-reply alive (pid=%d), exit" % os.getpid())
+        return
+    _lk.write(str(os.getpid()))
+    _lk.flush()
+
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     log("auto-reply start pid=%d rooms=%s bot=%s mode=%s"

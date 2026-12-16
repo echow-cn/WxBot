@@ -89,7 +89,8 @@ def _text_match(inbox, text):
     return bool(k) and k in a
 
 
-def _check_new(room, rid, since_id, text, tries=6, delay=0.5):
+def _check_new(room, rid, since_id, text, tries=6, delay=2.0):
+    """消息库确认：微信 4.x 落库有 8~12 秒延迟，必须按秒级重试才可能拿到 local_id。"""
     for _ in range(tries):
         snap = _msg_snapshot()
         if snap:
@@ -153,20 +154,19 @@ def _fp_remember(room, text):
 
 
 def input_text(w, h):
-    """读取输入框当前内容（点击→全选→复制→读剪贴板）。
+    """读取输入框当前内容（全选→复制→读剪贴板）。
 
-    xclip 读取会 fork 常驻等待新的 selection owner，必须加 timeout，
-    否则单次调用会一路卡到 sh 的默认 45 秒超时。
+    不点击输入框坐标：点空会让焦点离开输入框，ctrl+a 变成全选聊天记录，
+    后续读取和"输入框已空"判定都会误判。会话打开后输入框自带焦点。
     """
-    ix, iy = W.input_xy(w, h)
     try:
-        W.sh("xdotool mousemove %d %d click 1; sleep 0.2" % (ix, iy), timeout=8)
         W.sh("printf '' | timeout 2 xclip -selection clipboard -i >/dev/null 2>&1 || true; sleep 0.05",
              timeout=8)
-        W.sh("xdotool key ctrl+a; sleep 0.1; xdotool key ctrl+c; sleep 0.25", timeout=8)
+        W.sh("xdotool key --clearmodifiers ctrl+a; sleep 0.1; "
+             "xdotool key --clearmodifiers ctrl+c; sleep 0.25", timeout=8)
         out = _txt(W.sh("timeout 2 xclip -selection clipboard -o 2>/dev/null || true", timeout=8))
-        # 恢复输入框焦点并取消选择，避免残留全选状态
-        W.sh("xdotool key Right; sleep 0.05", timeout=8)
+        # 取消全选状态，避免影响后续输入
+        W.sh("xdotool key --clearmodifiers Right; sleep 0.05", timeout=8)
         return out.strip()
     except Exception:
         return ""
@@ -199,7 +199,7 @@ def select_all(w, h):
 def select_members(w, h, names):
     """在群输入框里逐个 @ 指定成员，返回成功选中的名单。
 
-    做法：敲 @ 唤出成员面板 → xdotool 逐字输入昵称过滤 → 回车选中 →
+    做法：敲 @ 唤出成员面板 → 粘贴昵称过滤 → 回车选中 →
     复制输入框内容校验昵称确实变成了 @ 提及。失败的项会把残留文字清掉。
     """
     picked = []
@@ -208,14 +208,16 @@ def select_members(w, h, names):
         if not nm:
             continue
         try:
-            W.sh("xdotool key at; sleep 0.9")
-            W.sh("xdotool type --delay 60 '%s'; sleep 1.1" % nm.replace("'", ""))
-            W.sh("xdotool key Return; sleep 0.7")
+            W.sh("xdotool key --clearmodifiers at; sleep 0.9")
+            # 昵称多为中文，xdotool type 在 us keymap 下打不出中文，必须走剪贴板粘贴
+            W.type_text(nm, 60)
+            W.sh("sleep 1.1; xdotool key --clearmodifiers Return; sleep 0.7")
             cur = input_text(w, h)
             if nm in cur:
                 picked.append(nm)
             else:
-                W.sh("xdotool key ctrl+a; xdotool key BackSpace; sleep 0.2")
+                W.sh("xdotool key --clearmodifiers ctrl+a; "
+                     "xdotool key --clearmodifiers BackSpace; sleep 0.2")
         except Exception:
             pass
     return picked
@@ -286,16 +288,104 @@ def _ensure_foreground(wid, x, y, tries=2):
 
 
 def focus_and_search(room, w, h, key=None):
-    key = key or W.search_key(room)
-    wid, _w, _h = W.focus_main()
-    sx, sy = int(w * SEARCH_BOX[0]), int(h * SEARCH_BOX[1])
-    ok, _win = _ensure_foreground(wid, sx, sy)
-    if not ok:
-        raise RuntimeError("gui_occluded: 搜索框位置被其它窗口遮挡")
-    W.sh("xdotool mousemove %d %d click 1; sleep 0.35; xdotool key ctrl+a; xdotool key BackSpace; sleep 0.15" % (sx, sy))
-    W.type_text(key, 20)
-    W.sh("sleep 1.55; xdotool mousemove %d %d click 1; sleep 0.9"
-         % (int(w * FIRST_RESULT[0]), int(h * FIRST_RESULT[1])))
+    """定位并打开目标会话：走全键盘 ctrl+f 搜索链路（见 W.goto_room_by_search）。
+
+    旧实现点击搜索框 + 首条结果坐标，GUI 一旦切到收藏页/弹窗/分辨率被改，
+    坐标全部点空且不报错，随后消息落进当前会话造成错群。
+    """
+    wid, w2, h2 = W.goto_room_by_search(room)
+    if not wid:
+        raise RuntimeError("room_not_located: search panel unavailable")
+    return wid, w2, h2
+
+
+def ensure_target_room(room, w, h, quick=False, tries=2):
+    """确认当前打开的会话就是目标群，否则重新定位。
+
+    历史故障：GUI 有模态框/切到收藏页时，点击搜索框与首条结果全部静默失效，
+    消息被发进当前会话（错群），而事后确认只看"输入框已空"就误判成功。
+    这里用唯一探针做双重校验：
+      1) 输入框回读（主）：剪贴板回读能读到探针，说明输入框活着且文字确实进了文本框；
+      2) session draft 归属（辅）：session.db 的 draft 有落盘延迟，未落盘不等于发不出去，
+         但一旦落盘且不在目标群，就是错群铁证。
+    """
+    def _probe():
+        """写探针，只用于抓"错群"这一种致命情形。
+
+        session.db 的 draft 写入有延迟，读不到 draft 不能判定失败（否则会把
+        正常能发的情况全拦下），所以这里只做否定判定：探针出现在别的群 = 定位
+        错了，立刻拒发；探针没落盘则放行，由发送后的消息库确认兜底。
+        """
+        W.clear_input(w, h)
+        probe = "zq%d" % (int(time.time() * 10) % 100000)
+        W.type_text(probe, 15)
+        time.sleep(1.0)
+        d = W.drafts() or {}
+        uid = W.room_ids().get(room)
+        probe_n = norm_text(probe)
+        wrong = [k for k, v in d.items() if k != uid and probe_n in norm_text(v)]
+        W.clear_input(w, h)
+        if wrong:
+            return False, "draft_in_other_room"
+        if uid and probe_n in norm_text(d.get(uid, "")):
+            return True, "draft"
+        return True, "unverified"
+
+    if quick:
+        ok, why = _probe()
+        if ok:
+            return True, why
+    last = "draft_mismatch"
+    for _ in range(max(1, tries)):
+        try:
+            focus_and_search(room, w, h)
+        except Exception as e:
+            return False, str(e)
+        ok, why = _probe()
+        if ok:
+            return True, why
+        last = why
+    return False, "room_not_located:%s" % last
+
+
+def _find_sent_elsewhere(text, since_ts, exclude_rid):
+    """目标群未确认时，扫描其它会话是否出现机器人自己发的同文本消息（错群证据）。"""
+    snap = _msg_snapshot()
+    if not snap:
+        return None
+    self_wxid = CFG.get("self_wxid", "")
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % snap, uri=True)
+        c.text_factory = bytes
+        tabs = [r[0].decode() for r in
+                c.execute("select name from sqlite_master where type='table' and name like 'Msg_%'")]
+        nmap = {}
+        for rid_, un in c.execute("select rowid,user_name from Name2Id"):
+            nmap[rid_] = un.decode("utf-8", "replace") if isinstance(un, bytes) else str(un)
+        skip = _table(exclude_rid)
+        for t in tabs:
+            if t == skip:
+                continue
+            try:
+                rows = c.execute(
+                    "select real_sender_id,message_content,create_time from %s "
+                    "order by sort_seq desc limit 20" % t).fetchall()
+            except Exception:
+                continue
+            for rs, mc, ct in rows:
+                if ct and since_ts and ct < since_ts:
+                    continue
+                if nmap.get(rs) != self_wxid:
+                    continue
+                try:
+                    if _text_match(content.decode(mc), text):
+                        return t
+                except Exception:
+                    continue
+        c.close()
+    except Exception:
+        return None
+    return None
 
 
 def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at_all=False,
@@ -320,11 +410,11 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at
     t_win = time.time()
     if confirm:
         before = _last_ids({room: rid}).get(room, 0)
-    if not preopened:
-        try:
-            focus_and_search(room, w, h)
-        except Exception as e:
-            return {"ok": False, "err": str(e), "room": room}
+    if W.modal_dialog() and not W.dismiss_modal():
+        return {"ok": False, "err": "modal_dialog_blocking:%s" % W.modal_dialog(), "room": room}
+    okr, whyr = ensure_target_room(room, w, h, quick=bool(preopened))
+    if not okr:
+        return {"ok": False, "err": whyr, "room": room, "stage": "locate"}
     t_open = time.time()
     W.clear_input(w, h)
     mentioned = []
@@ -350,11 +440,19 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at
     if mentioned:
         res["at"] = mentioned
     if confirm:
-        ok, lid = _check_new(room, rid, before, text, tries=4, delay=0.5)
+        ok, lid = _check_new(room, rid, before, text, tries=5, delay=1.5)
         res["verify"] = lid if ok else None
         if not ok:
             # 消息库快照可能滞后：以输入框为准判断回车是否生效
             if input_empty(w, h):
+                wrong = _find_sent_elsewhere(text, int(t0) - 5, rid)
+                if wrong:
+                    res["ok"] = False
+                    res["err"] = "misrouted"
+                    res["misrouted_to"] = wrong
+                    res["confirm_s"] = round(time.time() - t_send, 2)
+                    res["total_s"] = round(time.time() - t0, 2)
+                    return res
                 ok = True
                 res["verified_by"] = "input_empty"
             elif retry > 0:
@@ -363,6 +461,13 @@ def fast_send(room, text, confirm=True, enter=True, preopened=False, retry=1, at
                 res["retried_enter"] = 1
                 ok, lid = _check_new(room, rid, before, text, tries=6, delay=0.6)
                 if not ok and input_empty(w, h):
+                    wrong = _find_sent_elsewhere(text, int(t0) - 5, rid)
+                    if wrong:
+                        res["ok"] = False
+                        res["err"] = "misrouted"
+                        res["misrouted_to"] = wrong
+                        res["total_s"] = round(time.time() - t0, 2)
+                        return res
                     ok = True
                     res["verified_by"] = "input_empty_after_enter"
                 res["verify"] = lid if ok else None
@@ -384,11 +489,7 @@ def fast_probe(room, text="zq"):
     wid, w, h = W.focus_main()
     if not wid:
         return {"ok": False, "err": "no_window"}
-    focus_and_search(room, w, h)
-    W.clear_input(w, h)
-    W.type_text(text, 20)
-    ok, why = W.verify_room(room, text, tries=1, delay=0)
-    W.clear_input(w, h)
+    ok, why = ensure_target_room(room, w, h)
     return {"ok": ok, "why": why, "ms": int((time.time() - t0) * 1000)}
 
 

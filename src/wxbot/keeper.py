@@ -94,7 +94,17 @@ def main():
 
 def supervise(interval=60):
     """常驻守护：每 interval 秒做一次自愈检查（容器内由 init 脚本拉起）。"""
+    import fcntl
     import time
+    lock_path = os.path.join(VAR, ".supervisor.lock")
+    lk = open(lock_path, "w")
+    try:
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another supervisor alive, exit", flush=True)
+        return 0
+    lk.write(str(os.getpid()))
+    lk.flush()
     print("wxbot supervisor start", flush=True)
     while True:
         try:

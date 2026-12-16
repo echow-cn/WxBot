@@ -96,9 +96,39 @@ def appex_windows():
     return out
 
 
+def modal_dialog():
+    """检测微信主窗口上的模态对话框（Openbox frame 内的袖珍 wechat 子窗口）。
+
+    "退出登录确认""切换账号"等模态框会吞掉所有点击与键盘输入，让搜索定位和
+    输入全部静默失效，最终把消息发到当前会话（错群）。返回窗口行描述或 None。
+    """
+    r = sh("xwininfo -root -tree 2>/dev/null")
+    for line in (r.stdout or "").splitlines():
+        if '("wechat"' not in line and '("com.tencent.wechat"' not in line:
+            continue
+        m = re.search(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", line)
+        if not m:
+            continue
+        dw, dh = int(m.group(1)), int(m.group(2))
+        if 100 <= dw <= 700 and 80 <= dh <= 500:
+            return line.strip()
+    return None
+
+
+def dismiss_modal():
+    """按 Esc 关闭模态框；返回是否已无模态框。"""
+    for _ in range(2):
+        if not modal_dialog():
+            return True
+        sh("xdotool key --clearmodifiers Escape; sleep 0.8")
+    return modal_dialog() is None
+
+
 def focus_main():
     for w in appex_windows():
-        sh("xdotool windowminimize %d 2>/dev/null || true" % w)
+        # 内嵌浏览器/小程序窗口在 Openbox 下 minimize 常无效，会盖住主窗口并抢焦点，
+        # 必须 unmap 才真正让出屏幕；用户再点小程序时微信会重建该窗口。
+        sh("xdotool windowunmap %d 2>/dev/null || true; xdotool windowminimize %d 2>/dev/null || true" % (w, w))
     # 同名但不是真实客户端的窗口（内嵌网页 WM_CLASS 可能为空）全部下沉/最小化
     keep, _w, _h = pick_window()
     if keep:
@@ -115,7 +145,11 @@ def focus_main():
             sh("xdotool windowminimize %d 2>/dev/null || true" % wid)
     wid, w, h = pick_window()
     if wid:
-        sh("xdotool windowraise %d; xdotool windowactivate --sync %d; sleep 0.3" % (wid, wid))
+        # windowactivate 只改 WM 的激活状态，X 层的输入焦点仍可能留在别的窗口，
+        # 导致后续 ctrl+f / ctrl+v 等按键全部被丢弃（表现为"消息没发出去"）。
+        # 必须显式 windowfocus 设置输入焦点。
+        sh("xdotool windowraise %d; xdotool windowactivate --sync %d; "
+           "xdotool windowfocus %d; sleep 0.3" % (wid, wid, wid))
     return wid, w, h
 
 
@@ -221,9 +255,13 @@ def input_xy(w, h):
 
 
 def clear_input(w, h):
-    ix, iy = input_xy(w, h)
-    sh("xdotool mousemove %d %d click 1; sleep 0.4; xdotool key ctrl+a; "
-       "xdotool key BackSpace; sleep 0.25" % (ix, iy))
+    """清空输入框：纯键盘操作（会话打开后输入框自带焦点）。
+
+    不再点击 input_xy 坐标——坐标点不中会让焦点跑到聊天区，
+    之后所有按键被丢弃，是"发了但没发出去"的常见诱因。
+    """
+    sh("xdotool key --clearmodifiers ctrl+a; sleep 0.12; "
+       "xdotool key --clearmodifiers BackSpace; sleep 0.3")
 
 
 SEARCH_X = 0.10
@@ -257,27 +295,32 @@ def _find_main():
 
 
 def goto_room_by_search(room):
-    """用全局搜索定位会话，返回 (wid, w, h)，失败返回 (None,0,0)
-    用 ctrl+f 唤起搜索面板，不再点击搜索框（坐标会漂移导致点击落空）；
-    输入关键词后用 draft 守卫确认没有误写进会话输入框，避免误发。"""
+    """用全局搜索定位会话，返回 (wid, w, h)，失败返回 (None,0,0)。
+
+    全键盘链路：windowfocus 拿焦点 → ctrl+f 唤起搜索 → 粘贴关键词 → Return 打开首条结果。
+    不再使用 `xdotool key --window`（XSendEvent 合成事件微信/Qt 会直接丢弃）
+    也不再点击搜索框/首条结果坐标（分辨率、弹窗、收藏页都会让坐标漂移点空）。
+    关键词若误写进会话输入框，用 draft 守卫立即清掉，绝不误发。
+    """
     key = search_key(room)
     wid, w, h = focus_main()
     if not wid:
         return None, 0, 0
-    sh("xdotool windowraise %d; xdotool windowactivate --sync %d; sleep 0.4" % (wid, wid))
     uid = room_ids().get(room)
     before = norm((drafts() or {}).get(uid, ""))
-    sh("xdotool key --clearmodifiers --window %d ctrl+f; sleep 0.9" % wid)
-    sh("xdotool key --clearmodifiers --window %d ctrl+a; xdotool key --clearmodifiers --window %d BackSpace; sleep 0.3" % (wid, wid))
+    sh("xdotool key --clearmodifiers ctrl+f; sleep 1.0")
+    clear_input(w, h)
     type_text(key, 55)
-    time.sleep(2.2)
+    # 中文搜索命中要联网/查本地库，结果列表出现得比英文慢，等待不足时 Return 会落空
+    time.sleep(3.5)
     now = norm((drafts() or {}).get(uid, ""))
     if now != before and norm(key) and norm(key) in now:
         # 搜索面板没打开，关键词落进了会话输入框，立即清掉避免误发
         print("goto_room_by_search: keyword fell into composer, aborted room=%r" % room, flush=True)
         clear_input(w, h)
         return None, 0, 0
-    sh("xdotool key --clearmodifiers --window %d Tab; sleep 0.7; xdotool key --clearmodifiers --window %d Return; sleep 2.2" % (wid, wid))
+    sh("xdotool key --clearmodifiers Down; sleep 0.4; "
+       "xdotool key --clearmodifiers Return; sleep 2.5")
     return wid, w, h
 
 
